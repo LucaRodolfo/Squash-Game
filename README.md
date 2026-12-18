@@ -1,2 +1,293 @@
-# Squash-Game
-Squash game to play with friends
+# Squash
+
+A 3D single-player squash game for the desktop, played to the World Squash Singles Rules 2025
+on a court built to the WSF court specification.
+
+## Play
+
+Double-click **`Play Squash.bat`**. The first run installs dependencies and builds the game.
+
+Or from a terminal:
+
+```
+npm install
+npm start        # build, then launch
+npm run play     # launch the existing build
+```
+
+Requires Node.js 20 or newer.
+
+## Play in a browser / host it as a website
+
+The same build is a plain static website: no server code. `npm run build` writes it to `dist/`, and
+any static host can serve that folder. Every path in it is relative, so it also works from a
+sub-folder.
+
+```
+npm run build
+npx vite preview     # try the built site locally at the address it prints
+```
+
+**Cloudflare Pages**
+
+| Setting | Value |
+|---|---|
+| Framework preset | None |
+| Build command | `npm run build` |
+| Build output directory | `dist` |
+| Environment variable | `ELECTRON_SKIP_BINARY_DOWNLOAD` = `1` (skips a large download the website does not need) |
+| Node version | taken from `.node-version` (22) |
+
+Differences from the desktop app, all automatic: there is no Quit button; fullscreen is asked of the
+browser (`F`, or the menu button) and can only be started from the keyboard or mouse; sound starts
+on the first click or key press, because browsers may not count a controller button; a controller is
+only visible to the page after a button on it has been pressed.
+
+`node e2e/web.mjs` serves the build and checks it in a headless browser.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| `W` `A` `S` `D` | Sprint. Uses endurance |
+| Hold `Shift` | Shuffle: half speed, uses no endurance, faces the front wall |
+| `Space` | While serving: stop the timing bar for a power serve. In a rally: press to lunge to the ball when it is just beyond reach, let go to hit it |
+| Hold left mouse button | Ready the racket and aim. Release to swing |
+| Hold `Q` while releasing | Drop shot (as a serve: short serve) |
+| Hold `E` while releasing | Lob (as a serve: lob serve) |
+| `R` | "Let, please": stop and ask the referee |
+| `Tab` | Switch service box, when you may choose |
+| `Enter` | Start the next game before the interval ends |
+| `Esc` or `P` | Pause |
+| `F` or `F11` | Fullscreen on or off |
+
+### Xbox controller
+
+Plug in or pair a controller and press any button; the on-screen prompts switch to controller
+buttons, and switch back when you touch the keyboard or mouse. Both work at the same time.
+
+| Input | Action |
+|---|---|
+| Left stick (or D-pad) | Sprint. A light push runs slower |
+| Hold `LT` | Shuffle |
+| `A` | Lunge, let go to hit. While serving: stop the timing bar for a power serve |
+| Hold `RT` | Ready the racket and aim. Release to swing |
+| Right stick | Steer the aimpoint while `RT` is held. It stays where you leave it |
+| Hold `X` while releasing `RT` | Drop shot (short serve) |
+| Hold `B` while releasing `RT` | Lob (lob serve) |
+| `Y` | "Let, please" |
+| `LB` or `RB` | Switch service box, when you may choose |
+| `Menu` (Start) | Pause / resume |
+| `View` (Back) | Fullscreen on or off |
+| In menus | D-pad or left stick to move, `A` to select, `B` to go back, left/right to change a slider |
+
+**PlayStation controllers** (DualShock 4, DualSense) use the same binds by position, and the on-screen
+prompts show their names: `✕` lunge, `☐` drop, `○` lob, `△` let, `R2` hit, `L2` shuffle, `L1`/`R1` switch
+box, `Options` pause, `Share`/`Create` fullscreen.
+
+The controller buzzes briefly when your racket meets the ball, harder for a harder shot (Chrome and
+Edge; Firefox and Safari have no vibration, and it can be turned off in Settings). A small note at
+the top of the screen says when a controller connects or disconnects.
+
+The aim sensitivity setting also scales the right stick. Stick speed and deadzone are
+`STICK_YAW_PER_S` / `STICK_HEIGHT_PER_S` in `src/main.ts` and `STICK_DEADZONE` in `src/gamepad.ts`.
+
+**Aiming.** When you press the left button, the aimpoint starts on the wall your player is facing.
+Moving the mouse turns it left and right, all the way round the court (side walls and back wall
+included), and up and down from the floor to the ceiling, so the tin and the area above the out
+lines can be aimed at too. A straight line joins your player to the aimpoint. The ball is hit at
+the aimpoint, plus an error that depends on your accuracy. Without `Q` or `E` the shot is a
+standard drive.
+
+**Drive length.** A drive at the front wall is hit only as hard as it takes for its first bounce
+to come about three quarters of the way back (`DRIVE_DEPTH` in `src/sim/shots.ts`), so the pace
+drops the nearer the front wall you stand and the higher you aim. Your strength is the ceiling:
+a low drive, or one from deep in the court, is still hit flat out. Drops, lobs and shots aimed at
+a side or back wall are not changed. The mouse is captured while a rally is on, so the cursor cannot leave the window.
+
+**Serve.** A normal serve is struck overhead (2.6 m) and travels downwards all the way: the aim starts
+just above the service line, and the ball is hit at up to 137 km/h to die around the back of the service
+box. Aim higher and it is hit more softly. A lob serve (`E`) is struck underarm and goes up. The computer
+serves the same way. The values are `SERVE_CONTACT_Y`, `SERVE_AIM_Y` and `SERVE_MAX_SPEED` in
+`src/sim/shots.ts`.
+
+**Power serve.** When you press the left button to serve, a marker starts running back and forth
+along a bar with a small green section. Press `Space` while the marker is in the green and the
+serve becomes a power serve: same aimpoint, up to 40% faster, as hard as it can go while still
+landing in. You get one press per serve; a miss is a normal serve.
+
+**Flight line.** While you aim a serve, a line shows its whole flight. During a rally a dark blue
+line shows where the ball in play is going, for both players' shots.
+
+**Stat sliders.** Before each match, set two trade-offs:
+
+- **Accuracy against strength:** harder hitting (drives of up to 83 to 137 km/h, and more warmth per hit)
+  costs accuracy. At full accuracy the shot goes exactly where you aim.
+- **Endurance against speed:** faster legs (4.0 to 6.4 m/s sprint) mean a smaller endurance bar.
+
+**Endurance.** The bar at the bottom of the screen lasts a whole game and is refilled only when
+a new game starts. Sprinting drains it; nothing comes back between rallies. The only way to win
+some back is to stand or shuffle on the T during a rally. A tired player slows to about 62% of
+top speed. Opponents have endurance too.
+
+**Shuffle.** Holding `Shift` turns your player to the front wall at once and lines the aimpoint
+up for a rail: straight ahead of you on the front wall, at the ball's height. If you
+leave the mouse alone, that height is settled when the racket meets the ball and kept inside the
+band that makes a length drive from that spot: not so low that the ball is drilled into the bottom
+of the wall and dies short, and not above 1.7 m unless the length needs it (`railAimHeight` in
+`src/sim/shots.ts`). Moving the mouse takes the aim from there and it is then exactly yours.
+
+**Lunge lock-on.** Press `Space` to lunge and let go to hit: once `Space` is up, the ball is struck as a
+rail as soon as it can be, with no click. You can hold `Space` early and the lunge starts the moment the ball
+comes into range. If you press the left button during the lunge, the lock-on steps aside: you aim, and
+releasing the button hits. `Q` or `E` held when the hit happens still make it a drop or a lob.
+
+**Lunge.** Works whenever the ball can be played inside the faint outer ring, which is 50% beyond
+your normal reach. It is a committed dash to a hitting spot beside the ball's path, and a player
+who has lunged sways off the ball's line rather than be hit by it. It costs a chunk of endurance, has a
+short cooldown, lines the aimpoint up for a rail the same way, and makes the next shot more
+accurate.
+
+Settings: fullscreen (on by default), game speed (85% by default; 100% is real time), aim
+sensitivity, volume, spoken calls, bounce marker, camera shake, and auto-positioning (off by
+default; when on, your player runs to the ball by itself).
+
+The ring on the floor around your player is your reach. It turns green when the ball can be hit.
+The yellow ring shows where the ball will bounce. The camera is fixed above and behind the back wall.
+
+Opponents: Riley (club beginner), Morgan (league player), Casey (tour professional).
+## Look and player model
+
+The players are the rigged model `public/models/player_model_blue.glb` (a Mixamo skeleton with
+`Running` and `Walking` clips). It is scaled to 1.8 m, turned to face the game's forward, and
+drawn with a cel shader; the opponent is the same model with the blue kit recoloured red.
+
+- **Animation:** Walking and Running are crossfaded by movement speed (played backwards when
+  back-pedalling). The file has no idle or swing clips, so the ready stance, racket swing,
+  lunge and head turn are posed on the bones in code (`src/render/modelAvatar.ts`). The racket
+  is attached to the right-hand bone. The standing pose is the ready position: racket up in
+  front, elbow bent, wrist cocked so the racket head stands above the hand; the wrist
+  straightens through a swing. A ball above head height (the serve) is hit with an overhead
+  swing. The pose dials are in `POSE` at the top of that file; `node e2e/pose.mjs` takes
+  screenshots of it in an off-screen window.
+- **Cel shader:** `src/render/cel.ts`. Every dial is in the `CEL` object at the top: band
+  thresholds, shadow tint and strength, rim colour, power, threshold and strength. Court colours,
+  light strengths and ball-trail colours are in `LOOK` just below it.
+- **Effects:** a ribbon trail behind the ball that widens and turns from pale blue to orange
+  with pace, and a flash plus swing arc on every hit.
+- If the model file is missing or fails to load, the game falls back to simple built-in figures.
+
+Tools: `node tools/inspect-glb.mjs <file.glb>` prints a model's bones, clips, materials and
+size; `node e2e/style.mjs` captures close-up screenshots of the model in a hidden window.
+
+## Rules implemented
+
+Rule numbers refer to the World Squash Singles Rules 2025.
+
+- **Scoring (2):** point-a-rally to 11, win by 2 from 10-all, best of 3 or 5. The rally winner serves.
+- **Serve (5):**
+  - first server by spin (5.1);
+  - the server chooses the box at the start of a game and after a hand-out, then alternates (5.2);
+  - same box after a let (5.3);
+  - the AI waits for the receiver to be still before serving (5.6);
+  - foot fault: at least one foot wholly inside the box, the other may be anywhere (5.7.2). Feet
+    follow the way the player is turned; when you serve, a dot under each foot is green if that
+    foot is wholly inside, and the box turns amber if serving now would be a fault;
+  - directly to the front wall, above the service line and below the out-line, not front and side
+    wall together (5.7.3);
+  - first bounce in the opposite quarter-court unless volleyed (5.7.4);
+  - lines are out; one serve only (5.8).
+- **Play (6):** the ball must be struck before it bounces twice; it may reach the front wall
+  directly or off other walls; it must hit above the tin and stay below the out-lines on all four
+  walls. The ceiling is out.
+- **Intervals (7):** two minutes between games, ended early when you agree.
+- **Interference (8):** an automatic referee rules let, stroke or no let from the positions and
+  movement of both players. Covered: 8.5, 8.6.1 to 8.6.7, 8.8.1, 8.9.1, 8.9.2, 8.11.1 to 8.11.4,
+  8.12.1, 8.13.1 and 8.13.2. The referee also stops play without a request when a swing would be
+  unsafe (8.4); a stop like that never costs the striker the rally.
+- **Ball hitting a player (9):** every case in 9.1.1 to 9.1.5 and 9.2.1 to 9.2.3.
+- **Marker's calls (Appendix 2):** Fault, Down, Out, Not up, Hand out, the score with the server
+  first, Game ball, Match ball, 10-all, Yes let, No let, Stroke, and the game and match
+  announcements. They are shown on screen with the rule that decided the rally, and spoken.
+
+### How the referee judges interference
+
+- **Access** is blocked when the opponent stands on the straight line from the striker to the
+  earliest place the ball can be reached. A near miss counts as minimal interference.
+- **Swing** is prevented when the players are almost touching, and affected when slightly further
+  apart.
+- **Front wall:** the striker's aimed shot is simulated; if it would hit the opponent before the
+  front wall, that is front-wall interference.
+- **Every effort to clear:** the opponent has just played, or is moving off the striker's line.
+- **Winning return:** the striker's attacking options are simulated and the opponent could not
+  reach any of them.
+- **Turning:** the ball passed behind the striker's body from one side to the other.
+- **Playing on (8.6.3):** the striker swung while the opponent was already crowding them, and
+  only then asked for a let.
+
+### Simplifications and rules that do not apply
+
+- The racket is a reach volume, not a physical object. A player always strikes the ball
+  "correctly", so double hits and carries cannot happen, and the ball cannot hit a racket.
+- A player's own shot cannot hit them on its way to the front wall.
+- Not modelled from Rule 8: wrong-footing (8.8.3), an indirect path to the ball (8.8.2), excessive
+  swing (8.10), turning to manufacture a let (8.13.3), and lack of fair view as a separate ground
+  (8.7). Only the player due to strike can ask for a let.
+- No warm-up (4), appeals (10) or video review (Appendix 3): the referee's line calls are exact.
+- No broken balls (11), distractions or fallen objects (12), injuries (13) or conduct penalties (14).
+- The tin is the standard 480 mm, not the 430 mm professional tin.
+- Ball bounce, drag and shot speeds are tuned for play, not measured from a real ball. The ball
+  does get livelier as it warms up in long rallies and cools between them.
+
+## Tests
+
+```
+npm test         # 123 unit and simulation tests, about 45 seconds
+npm run build
+npm run e2e      # plays a whole match through the real window
+node e2e/controls.mjs    # real mouse and keys: stat sliders, aiming, drop, lob, serve, shuffle, lunge, let
+node e2e/fullscreen.mjs  # fullscreen by default, F toggles it, mouse capture (takes over the screen briefly)
+node e2e/look.mjs        # captures screenshots to e2e/shots
+```
+
+- `tests/rules.test.ts`: court dimensions, ball physics, one test per rule clause, shot solving.
+- `tests/match.test.ts`: service and scoring flow, rallies and referee decisions run through the
+  physics, and over 30 complete AI-against-AI matches checked for legal scores.
+- `tests/controls.test.ts`: aiming at every wall, drop and lob, serving to a target, endurance,
+  shuffle, lunge, and the strength and accuracy stats.
+- `tests/report.test.ts`: a balance report (rally lengths and how rallies end per difficulty),
+  skipped unless `REPORT` is set.
+
+## Layout
+
+```
+src/sim/        the game itself: no rendering, deterministic, fixed 240 Hz step
+  constants.ts  court dimensions and physical constants
+  ball.ts       ball flight and swept collisions with the court
+  rules.ts      rule logic as pure functions: flight judging, Rule 8, Rule 9, scoring calls
+  shots.ts      turning an intended shot into a launch velocity
+  sim.ts        players, serving, rallies, the referee, scoring
+  ai.ts         the computer opponent (also drives auto-positioning)
+src/render/     Three.js court, players, ball, camera
+  cel.ts        the cel shader and the CEL / LOOK style settings
+  modelAvatar.ts  the rigged player model: loading, clip blending, procedural poses, racket
+  avatar.ts     simple fallback figures
+public/models/  player_model_blue.glb
+src/audio.ts    synthesised sound and spoken calls
+src/ui.ts       menus and HUD
+src/main.ts     input and the game loop
+electron/       desktop window
+```
+
+Tuning lives in a few places: opponent skill in `DIFFICULTY` (`src/sim/ai.ts`), ball liveliness in
+`wallRestitution` and `floorRestitution` (`src/sim/ball.ts`), movement feel in `AGILITY`, endurance and lunge numbers
+(`src/sim/sim.ts`, `src/sim/constants.ts`), what the stat sliders do in `statEffects` (`src/ui.ts`),
+and shot shapes in `shotToTarget` (`src/sim/shots.ts`).
+
+## Sources
+
+- World Squash Singles Rules 2025 (effective 1 September 2025), World Squash Federation.
+- WSF Court Specifications: 9750 x 6400 mm court, front wall line 4570 mm, service line 1780 mm,
+  back wall line 2130 mm, tin 480 mm, short line 4260 mm from the back wall, 1600 mm service
+  boxes, 50 mm lines.
+

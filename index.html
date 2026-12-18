@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Squash</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="description" content="A 3D squash game played to the World Squash rules. Keyboard and mouse, Xbox or PlayStation controller." />
+<link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:" />
+<link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui"></div>
+<div id="loading">
+  <div class="name">SQU<span>A</span>SH</div>
+  <div class="bar"><i></i></div>
+  <div class="label">Loading…</div>
+  <noscript><div class="label">This game needs JavaScript turned on.</div></noscript>
+</div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>

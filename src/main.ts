@@ -1,0 +1,762 @@
+import { Sound } from './audio';
+import { PAD_NAMES } from './gamepad';
+import { InputManager } from './input';
+import { PadMenu } from './padmenu';
+import { AimView, View } from './render/view';
+import { AIController, DIFFICULTY } from './sim/ai';
+import { COURT, DT, boxSide } from './sim/constants';
+import { clamp } from './sim/math';
+import { newFlags, trace } from './sim/rules';
+import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveContact, serveVelocity, yawTo } from './sim/shots';
+import { Input, Sim, SimEvent, emptyInput } from './sim/sim';
+import { Settings, UI, loadSettings, statEffects } from './ui';
+
+declare global {
+  interface Window {
+    desktop?: { quit(): void; toggleFullscreen(): void; setFullscreen(on: boolean): void };
+    __squash: unknown;
+  }
+}
+
+const HUMAN = 0 as const;
+/** True inside the desktop app; false when the game is a web page. */
+const DESKTOP = !!window.desktop;
+
+// ------------------------------------------------------------------ loading screen
+const loader = document.getElementById('loading');
+/** fraction 0..1, or null when the size of the download is not known. */
+function loadProgress(fraction: number | null, label?: string): void {
+  if (!loader) return;
+  const bar = loader.querySelector<HTMLElement>('.bar');
+  const fill = loader.querySelector<HTMLElement>('.bar i');
+  const text = loader.querySelector<HTMLElement>('.label');
+  if (bar) bar.classList.toggle('unknown', fraction === null);
+  if (fill && fraction !== null) fill.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`;
+  if (text && label) text.textContent = label;
+}
+let loaderDone = false;
+function loadFinished(): void {
+  if (loaderDone || !loader) return;
+  loaderDone = true;
+  loadProgress(1);
+  loader.classList.add('done');
+  window.setTimeout(() => loader.remove(), 450);
+}
+// if the game cannot start at all (no WebGL, say), say so instead of loading for ever
+let started = false;
+window.addEventListener('error', (e) => {
+  if (!loaderDone && !started) loadProgress(0, 'The game could not start: ' + (e.message || 'unknown error') + '. Try a current version of Chrome, Edge or Firefox.');
+});
+
+const canvas = document.getElementById('game') as HTMLCanvasElement;
+// the code has arrived (the first slice of the bar); the player model is the rest
+loadProgress(0.12, 'Loading the court and players…');
+const view: View = new View(canvas, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
+started = true;
+const sound = new Sound();
+const settings = loadSettings();
+// a web page cannot open in fullscreen by itself: the setting follows what the browser is doing
+if (!DESKTOP) settings.fullscreen = false;
+
+let sim: Sim | null = null;
+let ai: AIController | null = null;
+let autoplay: AIController | null = null;
+let assist: AIController | null = null;
+let mode: 'menu' | 'playing' | 'paused' = 'menu';
+let timeScale = 1;
+let acc = 0;
+let seedCounter = (Date.now() & 0xffff) + 1;
+let lastHumanShot: string | null = null;
+/** Strength of the last controller buzz, for the automated tests. */
+let lastRumble = -1;
+
+// ------------------------------------------------------------------ input state
+/** Keyboard, mouse and controller in one place; whichever was touched last drives the prompts. */
+const input = new InputManager({
+  device: (device, kind) => {
+    ui.setDevice(device === 'pad', kind);
+    if (device !== 'pad') padMenu.clear();
+  },
+  padConnection: (connected, kind, wasInUse) => {
+    const name = kind === 'ps' ? 'PlayStation controller' : 'Controller';
+    ui.toast(connected ? `${name} connected` : `${name} disconnected`);
+    if (!connected && wasInUse) {
+      // unplugged or out of battery mid-rally: let go of everything and stop the game
+      aim.holding = false;
+      if (playable() && !autoplay) { pauseReasons.push('controller disconnected'); setPaused(true); }
+    }
+  },
+});
+/** Aim: a direction from the player (yaw) and a height on whichever wall that direction meets. */
+const aim = { holding: false, yaw: 0, h: 1.3, centred: false };
+/**
+ * Shuffling or lunging lines up a rail: the aimpoint goes straight ahead of the player on the
+ * front wall (same distance from the side wall as the player), at the ball's height right now.
+ * It stays in line with the player as they move, until the mouse takes over.
+ */
+function railAim(): void {
+  if (!sim) return;
+  aim.yaw = 0;
+  // the ball's height, kept inside the band that makes a length drive from here: the ball can be
+  // anywhere from the floor to the ceiling at the moment the key goes down
+  const pl = sim.players[HUMAN];
+  aim.h = railAimHeight({ x: pl.x, y: 0.8, z: pl.z }, pl.x, sim.ball.heat, pl.driveSpeed, sim.ball.p.y);
+  aim.centred = true;
+}
+/**
+ * Serve timing bar: starts when the left button goes down for a serve. A marker runs back and
+ * forth; pressing Space while it is in the green zone makes the serve a power serve. One try.
+ */
+const qte = { active: false, pos: 0, dir: 1, zone: [0.5, 0.62] as [number, number], result: null as 'hit' | 'miss' | null };
+const QTE_SPEED = 1.5; // bar lengths per second
+const QTE_ZONE = 0.12;
+let qPower = false;
+function qtePress(): void {
+  if (!qte.active || qte.result) return;
+  qte.result = qte.pos >= qte.zone[0] && qte.pos <= qte.zone[1] ? 'hit' : 'miss';
+  if (qte.result === 'hit') sound.click();
+}
+let qSwing: ShotType | null = null;
+let qTarget: { x: number; y: number; z: number } | null = null;
+let qLet = false;
+let qBox = false;
+let qSkip = false;
+let qLunge = false;
+let qRail = false;
+/**
+ * Lunge lock-on. Space down starts the lunge; letting go of Space hits the ball as a rail as
+ * soon as it can be struck, with no click needed. Pressing the left button during the lunge
+ * takes over instead: then you aim, and releasing the button hits.
+ */
+const lock = { live: false, aimed: false, wantLunge: false, t: 0 };
+const LOCK_SECONDS = 2.5;
+function clearLock(): void { lock.live = false; lock.aimed = false; lock.wantLunge = false; lock.t = 0; }
+/** Once Space is up after a lunge: swing when the ball is there to be hit. */
+function lockOnSwing(): void {
+  if (!sim || !lock.live) return;
+  const pl = sim.players[HUMAN];
+  if (sim.phase !== 'live' || sim.toPlay !== HUMAN || lock.t > LOCK_SECONDS) { clearLock(); return; }
+  if (lock.aimed || aim.holding || input.lungeHeld() || pl.swingT >= 0) return;
+  if (!sim.canHit(HUMAN) || !sim.inReach(HUMAN)) return;
+  // wait for the ball to come close, unless it is already on its way out of reach
+  const b = sim.ball;
+  const dx = b.p.x - pl.x, dz = b.p.z - pl.z;
+  const d = Math.hypot(dx, dz);
+  const closing = d > 1e-6 ? -((b.v.x - pl.vx) * dx + (b.v.z - pl.vz) * dz) / d : 0;
+  if (d > 0.95 && closing > 0.5 && pl.lunge) return;
+  qSwing = shotMode();
+  qTarget = { x: pl.x, y: railAimHeight({ x: b.p.x, y: b.p.y, z: b.p.z }, pl.x, b.heat, pl.driveSpeed, b.p.y), z: 0 };
+  qRail = true;
+  lock.aimed = true; // one swing per lunge
+}
+let wantLock = false;
+
+const YAW_PER_PX = 0.0023;
+const HEIGHT_PER_PX = 0.0065;
+/** Right stick at full push: how fast the aimpoint turns (radians/s) and climbs (m/s). */
+const STICK_YAW_PER_S = 2.0;
+const STICK_HEIGHT_PER_S = 3.8;
+
+function applySettings(): void {
+  sound.setVolume(settings.volume);
+  sound.voice = settings.voice;
+  if (!settings.voice) sound.hush();
+  view.showLanding = settings.landing;
+  view.shakeEnabled = settings.shake;
+  input.rumbleEnabled = settings.rumble;
+  applyFullscreen();
+}
+
+/** Make the window match the fullscreen setting. */
+function applyFullscreen(): void {
+  if (window.desktop) { window.desktop.setFullscreen(settings.fullscreen); return; }
+  // on the web this only does anything straight after the player flips the setting: the browser
+  // refuses fullscreen unless it was asked for by a click or a key press
+  const is = !!document.fullscreenElement;
+  if (settings.fullscreen === is) return;
+  const refused = (): void => {
+    syncFullscreen();
+    if (input.usingPad) ui.toast('Fullscreen needs the keyboard or mouse: press F', 4);
+  };
+  try {
+    const r = settings.fullscreen ? document.documentElement.requestFullscreen() : document.exitFullscreen();
+    if (r && typeof r.catch === 'function') r.catch(refused);
+  } catch { refused(); }
+}
+/** Web only: the setting shows what the browser is actually doing (Esc leaves fullscreen by itself). */
+function syncFullscreen(): void {
+  if (DESKTOP) return;
+  const is = !!document.fullscreenElement;
+  if (settings.fullscreen !== is) { settings.fullscreen = is; ui.syncSettings(); }
+  view.resize();
+}
+document.addEventListener('fullscreenchange', syncFullscreen);
+
+const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
+  start: () => startMatch(),
+  resume: () => setPaused(false),
+  restart: () => startMatch(),
+  menu: () => toMenu(),
+  quit: () => (window.desktop ? window.desktop.quit() : window.close()),
+  skipInterval: () => { qSkip = true; },
+  settingsChanged: applySettings,
+  click: () => { sound.unlock(); sound.click(); },
+});
+applySettings();
+
+// ------------------------------------------------------------------ pointer lock: the cursor cannot leave while playing
+function lockPointer(): void {
+  if (autoplay) return;
+  wantLock = true;
+  if (document.pointerLockElement !== canvas) {
+    try {
+      const r = canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (r && typeof r.catch === 'function') r.catch(() => undefined);
+    } catch { /* not available: the game still works with a free cursor */ }
+  }
+}
+function unlockPointer(): void {
+  wantLock = false;
+  if (document.pointerLockElement) { selfUnlock = true; document.exitPointerLock(); }
+}
+/** True while a release of the mouse that the game itself asked for is still in flight. */
+let selfUnlock = false;
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement) { selfUnlock = false; return; }
+  if (selfUnlock) {
+    // our own release has just completed; if play resumed in the meantime, capture the mouse again
+    selfUnlock = false;
+    if (wantLock) lockPointer();
+    return;
+  }
+  // Esc releases the lock at browser level; treat that as "pause"
+  if (!document.pointerLockElement && wantLock && mode === 'playing' && ui.screen === null && !autoplay) {
+    lockLostAt = performance.now();
+    pauseReasons.push('pointer lock lost');
+    setPaused(true);
+  }
+});
+/** When Esc both drops the lock and arrives as a key press, it must not pause and then resume. */
+let lockLostAt = -1e9;
+const pauseReasons: string[] = [];
+
+const playable = (): boolean => !!sim && mode === 'playing' && ui.screen === null;
+
+function currentAim(): AimPoint | null {
+  if (!sim) return null;
+  const pl = sim.players[HUMAN];
+  return aimPointFrom(pl.x, pl.z, aim.yaw, aim.h);
+}
+
+function shotMode(): ShotType {
+  return input.dropHeld() ? 'drop' : input.lobHeld() ? 'lob' : 'drive';
+}
+
+function beginAim(): void {
+  if (!playable() || !sim) return;
+  const serving = sim.phase === 'preServe' && sim.server === HUMAN;
+  if (sim.phase !== 'live' && !serving) return;
+  aim.holding = true;
+  if (lock.live) lock.aimed = true; // a click during a lunge takes over from the lock-on
+  // the aimpoint starts where the player is facing
+  const pl = sim.players[HUMAN];
+  aim.yaw = pl.face;
+  aim.h = serving ? SERVE_AIM_Y : 1.3;
+  aim.centred = false;
+  // shuffling, or just out of a lunge: set up for a rail
+  if (!serving && (input.shuffleHeld() || !!pl.lunge || pl.lungeBonus > 0)) railAim();
+  qte.active = serving;
+  if (serving) {
+    const start = 0.3 + Math.random() * (0.95 - QTE_ZONE - 0.3);
+    qte.zone = [start, start + QTE_ZONE];
+    qte.pos = 0; qte.dir = 1; qte.result = null;
+  }
+}
+
+function releaseAim(type?: ShotType): void {
+  if (!aim.holding) return;
+  aim.holding = false;
+  const power = qte.active && qte.result === 'hit';
+  qte.active = false;
+  const a = currentAim();
+  if (!a || !playable()) return;
+  qSwing = type ?? shotMode();
+  qTarget = a.p;
+  qRail = aim.centred;
+  qPower = power;
+}
+
+function toggleFullscreen(): void {
+  settings.fullscreen = !settings.fullscreen;
+  ui.syncSettings();
+  applySettings();
+}
+/** Esc / P / the controller's Menu button: pause, resume, or step back out of a menu screen. */
+function pauseOrBack(): void {
+  if (performance.now() - lockLostAt < 300) return;
+  if (mode === 'playing' && ui.screen === null) setPaused(true);
+  else if (mode === 'paused') { if (ui.screen === 'settings') ui.show('pause'); else setPaused(false); }
+  else if (mode === 'menu' && ui.screen !== 'menu') ui.show('menu');
+}
+/** Space / A: stop the serve timing bar, or lunge. */
+function lungePress(): void {
+  if (qte.active && aim.holding) qtePress(); else { qLunge = true; lock.wantLunge = true; }
+}
+/** Shift / left trigger going down while the racket is ready: line up a rail. */
+function shufflePress(): void {
+  if (aim.holding && sim && sim.phase === 'live') railAim();
+}
+
+// ------------------------------------------------------------------ controller
+const padMenu = new PadMenu(document.getElementById('ui') as HTMLElement);
+/** A result screen that has just come up ignores A and B for a moment, so a press meant for the rally cannot click through it. */
+let padGuard = 0;
+let padScreen: typeof ui.screen = ui.screen;
+/** Act on the controller. Runs once a frame, in every mode, straight after it has been read. */
+function handlePad(dt: number): void {
+  if (ui.screen !== padScreen) {
+    padScreen = ui.screen;
+    if (padScreen === 'interval' || padScreen === 'over') padGuard = 0.6;
+  }
+  padGuard = Math.max(0, padGuard - dt);
+  const pad = input.pad;
+  if (!pad.connected) return;
+  if (pad.active) unlockSound();
+  if (pad.pressed.has('view')) toggleFullscreen();
+  if (pad.pressed.has('menu')) { pauseOrBack(); return; }
+
+  // a menu screen is up: the pad works the menu, and nothing reaches the game
+  if (ui.screen !== null) {
+    if (!input.usingPad) return;
+    // the first touch of the controller in a menu only shows the highlight
+    if (input.padJustTookOver || padGuard > 0) { padMenu.highlight(); return; }
+    if (pad.pressed.has('b')) { sound.click(); pauseOrBack(); return; }
+    padMenu.update(pad, dt);
+    return;
+  }
+  if (mode !== 'playing') return;
+
+  if (pad.pressed.has('rt')) beginAim();
+  if (pad.released.has('rt')) releaseAim();
+  if (pad.pressed.has('a')) lungePress();
+  if (pad.pressed.has('lt')) shufflePress();
+  if (pad.pressed.has('y')) qLet = true;
+  if (pad.pressed.has('lb') || pad.pressed.has('rb')) qBox = true;
+  // right stick steers the aimpoint; it stays where it is left when the stick is let go
+  if (aim.holding && (pad.rx !== 0 || pad.ry !== 0)) {
+    aim.centred = false;
+    const k = settings.sensitivity * dt;
+    // gentle near the centre for fine placement, full speed at the rim
+    const curve = 0.3 + 0.7 * Math.hypot(pad.rx, pad.ry);
+    aim.yaw += pad.rx * curve * STICK_YAW_PER_S * k;
+    aim.h = clamp(aim.h - pad.ry * curve * STICK_HEIGHT_PER_S * k, 0.03, COURT.CEILING - 0.05);
+  }
+}
+
+/**
+ * Sound can only start after the browser has seen a click or a key press. A controller button
+ * does not count on the web, so a pad-only player is told once what to do.
+ */
+let soundHintShown = false;
+function unlockSound(): void {
+  sound.unlock();
+  if (input.usingPad && !soundHintShown && !window.desktop && settings.volume > 0) {
+    soundHintShown = true;
+    window.setTimeout(() => { if (!sound.running()) ui.toast('Click or press any key once to turn the sound on', 6); }, 3000);
+  }
+}
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
+  if (e.repeat) return;
+  sound.unlock();
+  if (e.code === 'KeyF' || e.code === 'F11') {
+    e.preventDefault();
+    toggleFullscreen();
+  }
+  if (e.code === 'Escape' || e.code === 'KeyP') {
+    pauseOrBack();
+    return;
+  }
+  if (mode !== 'playing') return;
+  if (e.code === 'Enter') qSkip = true;
+  if (e.code === 'KeyR') qLet = true;
+  if (e.code === 'Tab') qBox = true;
+  if (e.code === 'Space') lungePress();
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') shufflePress();
+});
+window.addEventListener('blur', () => {
+  aim.holding = false;
+  if (mode === 'playing' && ui.screen === null && !autoplay) { pauseReasons.push('window lost focus'); setPaused(true); }
+});
+// a hidden tab stops drawing: stop the rally too, so the player does not come back to a lost point
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  aim.holding = false;
+  if (mode === 'playing' && ui.screen === null && !autoplay) { pauseReasons.push('tab hidden'); setPaused(true); }
+});
+window.addEventListener('resize', () => view.resize());
+window.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('mousemove', (e) => {
+  if (!aim.holding || (e.movementX === 0 && e.movementY === 0)) return;
+  aim.centred = false;
+  const k = settings.sensitivity;
+  aim.yaw += e.movementX * YAW_PER_PX * k;
+  aim.h = clamp(aim.h - e.movementY * HEIGHT_PER_PX * k, 0.03, COURT.CEILING - 0.05);
+});
+document.addEventListener('mousedown', (e) => {
+  sound.unlock();
+  if (e.button !== 0 || !playable()) return;
+  if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
+  if (document.pointerLockElement !== canvas) lockPointer();
+  beginAim();
+});
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 0) releaseAim();
+});
+
+function humanInput(): Input {
+  const inp = emptyInput();
+  // WASD, the left stick (analogue: a light push is a slower run) or the D-pad
+  const m = input.move();
+  inp.mx = m.x;
+  inp.mz = m.z;
+  inp.shuffle = input.shuffleHeld();
+  inp.ready = aim.holding;
+  const a = aim.holding ? currentAim() : null;
+  inp.target = a ? a.p : null;
+  return inp;
+}
+
+// ------------------------------------------------------------------ match control
+function startMatch(): void {
+  const cfg = DIFFICULTY[settings.difficulty];
+  const fx = statEffects(settings.stats);
+  sim = new Sim({
+    seed: seedCounter++ * 7919,
+    bestOf: settings.bestOf,
+    names: ['You', cfg.name],
+    speeds: [fx.runSpeed, cfg.speed],
+    sigmas: [fx.sigma, cfg.sigma],
+    driveSpeeds: [fx.driveSpeed, 29],
+    hitHeats: [fx.hitHeat, 0.008],
+    endurances: [fx.enduranceMax, 1],
+  });
+  ai = new AIController(1, cfg, seedCounter * 31);
+  if (autoplay) autoplay = new AIController(0, DIFFICULTY.medium, seedCounter * 17);
+  assist = new AIController(0, { ...DIFFICULTY.hard, reaction: 0.2 }, seedCounter * 53);
+  acc = 0;
+  qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false;
+  aim.holding = false;
+  lastHumanShot = null;
+  view.landingPoint = null;
+  mode = 'playing';
+  ui.show(null);
+  ui.hud(true);
+  canvas.classList.add('playing');
+  sim.startMatch();
+  ui.updateBoard(sim);
+  lockPointer();
+}
+
+function setPaused(p: boolean): void {
+  if (!sim) return;
+  mode = p ? 'paused' : 'playing';
+  aim.holding = false;
+  ui.show(p ? 'pause' : sim.phase === 'interval' ? 'interval' : sim.phase === 'matchOver' ? 'over' : null);
+  canvas.classList.toggle('playing', !p && ui.screen === null);
+  if (p) { sound.hush(); unlockPointer(); }
+  else if (ui.screen === null) lockPointer();
+}
+
+function toMenu(): void {
+  sim = null;
+  mode = 'menu';
+  aim.holding = false;
+  sound.hush();
+  unlockPointer();
+  ui.hud(false);
+  ui.qte(null);
+  view.setPath(null);
+  ui.show('menu');
+  canvas.classList.remove('playing');
+}
+
+function refreshLanding(): void {
+  if (!sim) return;
+  const tr = trace(sim.ball, sim.flags, 4, null, 1 / 120, 'bounce');
+  view.landingPoint = tr.firstBounce;
+}
+
+/** While aiming a serve, show its whole flight and where it would land. Returns true if it drew one. */
+function previewServe(): boolean {
+  if (!sim) return false;
+  const serving = sim.phase === 'preServe' && sim.server === HUMAN && aim.holding;
+  view.forceLanding = serving;
+  if (!serving) {
+    if (sim.phase === 'preServe') view.landingPoint = null;
+    return false;
+  }
+  const a = currentAim();
+  if (!a) return false;
+  const pl = sim.players[HUMAN];
+  const p = serveContact(pl.x, pl.z, sim.serveBox, shotMode() === 'lob');
+  const v = serveVelocity(shotMode(), p, a.p, sim.ball.heat, qte.result === 'hit', sim.serveBox);
+  const tr = trace({ p, v, heat: sim.ball.heat, resting: false }, newFlags(true, sim.serveBox), 4, null, DT);
+  view.landingPoint = tr.firstBounce;
+  view.setPath([p, ...tr.samples.map((s) => s.p)], true);
+  return true;
+}
+
+/** The faint line showing where the ball in play is going. */
+function showFlight(): void {
+  if (!sim) return;
+  if (previewServe()) return;
+  if (sim.phase !== 'live' || timeScale > 4) { view.setPath(null); return; }
+  const tr = trace(sim.ball, sim.flags, 3, null, DT);
+  view.setPath([sim.ball.p, ...tr.samples.map((s) => s.p)]);
+}
+
+/** Advance and draw the serve timing bar. */
+function runQte(dt: number): void {
+  if (!sim || !qte.active || !aim.holding || sim.phase !== 'preServe') { qte.active = false; ui.qte(null); return; }
+  if (!qte.result) {
+    qte.pos += qte.dir * QTE_SPEED * dt;
+    if (qte.pos >= 1) { qte.pos = 2 - qte.pos; qte.dir = -1; }
+    if (qte.pos <= 0) { qte.pos = -qte.pos; qte.dir = 1; }
+  }
+  ui.qte({ pos: qte.pos, zone: qte.zone, result: qte.result });
+}
+
+function handle(e: SimEvent): void {
+  if (!sim) return;
+  const quiet = timeScale > 4;
+  switch (e.type) {
+    case 'swing':
+      if (!quiet) sound.swish();
+      break;
+    case 'lunge':
+      if (!quiet) sound.squeak();
+      if (e.player === HUMAN) {
+        if (aim.holding) railAim();
+        lock.live = true; lock.aimed = aim.holding; lock.wantLunge = false; lock.t = 0;
+      }
+      break;
+    case 'hit':
+      if (!quiet) sound.hit(e.speed);
+      if (e.speed > 29) view.kick(0.012 + (e.speed - 29) * 0.002);
+      if (e.player === HUMAN) {
+        ui.speed(e.speed * 3.6); lastHumanShot = e.shot; clearLock();
+        // a short buzz, stronger for a harder hit (drops are about 8 m/s, the hardest drives about 40)
+        const power = clamp((e.speed - 6) / 34, 0, 1);
+        if (!quiet && !autoplay) { lastRumble = power; input.rumble(power, 50 + 70 * power); }
+      }
+      if (!quiet) view.hitFx(e.p, e.speed, e.player);
+      refreshLanding();
+      break;
+    case 'bounce':
+      if (!quiet) {
+        if (e.tin) sound.tin();
+        else if (e.surface === 'floor') sound.floor(e.speed);
+        else sound.wall(e.speed);
+      }
+      if (e.tin) view.kick(0.03);
+      view.addMark(e.surface, e.p, e.speed, e.tin);
+      if (e.surface !== 'floor') refreshLanding();
+      break;
+    case 'bodyHit':
+      if (!quiet) sound.body();
+      break;
+    case 'announce':
+      ui.call(e.calls, '', 3.2);
+      if (!quiet) sound.say(e.calls.join('. '));
+      ui.updateBoard(sim);
+      break;
+    case 'rallyEnd': {
+      const why = e.rule && e.detail ? `Rule ${e.rule} · ${e.detail}` : e.detail;
+      ui.call(e.calls, why);
+      if (!quiet) sound.say(e.calls.join('. '));
+      ui.updateBoard(sim);
+      view.landingPoint = null;
+      aim.holding = false;
+      clearLock();
+      break;
+    }
+    case 'serveSetup':
+      ui.updateBoard(sim);
+      break;
+    case 'gameEnd':
+      if (!quiet) sound.applause(2.5);
+      ui.updateBoard(sim);
+      ui.interval(sim);
+      canvas.classList.remove('playing');
+      unlockPointer();
+      break;
+    case 'matchEnd':
+      if (!quiet) sound.applause(4.5);
+      ui.updateBoard(sim);
+      ui.over(sim, HUMAN);
+      canvas.classList.remove('playing');
+      unlockPointer();
+      break;
+  }
+}
+
+function hints(): void {
+  if (!sim) return;
+  if (sim.phase === 'preServe') {
+    if (sim.server === HUMAN) {
+      if (input.usingPad) {
+        const n = PAD_NAMES[input.padKind];
+        const box = sim.boxChoice ? ` &nbsp;·&nbsp; <kbd>${n.lb}</kbd> / <kbd>${n.rb}</kbd> switch box` : '';
+        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>${n.rt}</kbd>, aim above the service line with the <kbd>Right stick</kbd>, release &nbsp;·&nbsp; <kbd>${n.x}</kbd> short &nbsp;·&nbsp; <kbd>${n.b}</kbd> lob${box}`);
+      } else {
+        const box = sim.boxChoice ? ' &nbsp;·&nbsp; <kbd>Tab</kbd> switch box' : '';
+        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>Left click</kbd>, aim above the service line, release &nbsp;·&nbsp; <kbd>Q</kbd> short &nbsp;·&nbsp; <kbd>E</kbd> lob${box}`);
+      }
+    } else {
+      ui.hint(`${sim.players[1].name} to serve. Get ready to receive.`);
+    }
+  } else if (aim.holding) {
+    const m = shotMode();
+    ui.hint(m === 'drop' ? '<b>Drop</b>' : m === 'lob' ? '<b>Lob</b>' : '');
+  } else {
+    ui.hint('');
+  }
+}
+
+// ------------------------------------------------------------------ main loop
+let last = performance.now();
+let squeakCool = 0;
+const prevVel = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
+
+function frame(now: number): void {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  ui.tick(dt);
+  if (!loaderDone && view.modelStatus !== 'loading') loadFinished();
+  input.poll();
+  handlePad(dt);
+
+  if (sim && mode === 'playing') {
+    acc += dt * timeScale * settings.pace;
+    const base = humanInput();
+    let steps = 0;
+    const maxSteps = Math.ceil(12 * timeScale) + 2;
+    while (acc >= DT && steps < maxSteps) {
+      acc -= DT;
+      steps++;
+      let h: Input;
+      if (autoplay) {
+        h = autoplay.think(sim);
+        // even when autoplaying, the interval only ends early when asked to
+        h.skip = qSkip;
+        if (steps === 1) qSkip = false;
+      } else {
+        h = { ...base };
+        if (settings.autoMove && assist && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
+          const a = assist.think(sim);
+          h.mx = a.mx;
+          h.mz = a.mz;
+          h.shuffle = h.shuffle || a.shuffle;
+        }
+        if (steps === 1) {
+          lock.t += dt;
+          if (!input.lungeHeld()) lock.wantLunge = false;
+          if (lock.wantLunge && !lock.live && sim.phase === 'live') qLunge = true;
+          lockOnSwing();
+          if (qSwing) { h.swing = qSwing; h.target = qTarget; h.power = qPower; h.rail = qRail; }
+          qPower = false;
+          h.let = qLet; h.skip = qSkip; h.lunge = qLunge;
+          if (qBox && sim.phase === 'preServe' && sim.server === HUMAN) h.box = sim.serveBox === 'R' ? 'L' : 'R';
+          qSwing = null; qTarget = null; qRail = false; qLet = false; qBox = false; qSkip = false; qLunge = false;
+        }
+      }
+      const wasInterval = sim.phase === 'interval';
+      sim.step([h, (ai as AIController).think(sim)]);
+      for (const e of sim.drainEvents()) handle(e);
+      if (wasInterval && sim.phase !== 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
+    }
+    if (acc > DT * maxSteps) acc = 0;
+    if (sim.phase === 'interval') ui.intervalClock(sim.intervalTimer);
+    if (sim.phase !== 'live' && !(sim.phase === 'preServe' && sim.server === HUMAN)) aim.holding = false;
+    hints();
+    runQte(dt);
+    showFlight();
+    ui.endurance(sim);
+
+    // shoe squeaks on sharp changes of direction
+    squeakCool -= dt;
+    for (const i of [0, 1]) {
+      const p = sim.players[i];
+      const dv = Math.hypot(p.vx - prevVel[i].x, p.vz - prevVel[i].z);
+      if (dv > 1.6 && squeakCool <= 0 && timeScale <= 4 && sim.phase === 'live') { sound.squeak(); squeakCool = 0.25 + Math.random() * 0.3; }
+      prevVel[i].x = p.vx; prevVel[i].z = p.vz;
+    }
+    let av: AimView | null = null;
+    const a = aim.holding && !autoplay ? currentAim() : null;
+    if (a) {
+      const pl = sim.players[HUMAN];
+      av = { origin: { x: pl.x, y: 1.15, z: pl.z }, point: a.p, surface: a.surface, mode: shotMode() as AimView['mode'] };
+    }
+    view.update(sim, dt * settings.pace, HUMAN, av, !autoplay && sim.phase === 'live');
+  } else if (sim) {
+    view.update(sim, 0, HUMAN, null, false);
+  } else {
+    view.updateMenuCamera(dt);
+  }
+  view.render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ------------------------------------------------------------------ hooks for automated tests
+window.__squash = {
+  ready: true,
+  start: (difficulty?: 'easy' | 'medium' | 'hard', bestOf?: 3 | 5) => {
+    if (difficulty) settings.difficulty = difficulty;
+    if (bestOf) settings.bestOf = bestOf;
+    startMatch();
+  },
+  setAutoplay: (on: boolean) => { autoplay = on ? new AIController(0, DIFFICULTY.medium, 4242) : null; },
+  setTimeScale: (n: number) => { timeScale = n; },
+  /** Inspection camera (null restores the match camera). */
+  camera: (c: { pos: [number, number, number]; look: [number, number, number] } | null) => { view.debugCamera = c; },
+  set: <K extends keyof Settings>(key: K, value: Settings[K]) => { settings[key] = value; ui.syncSettings(); applySettings(); },
+  /** Ready the racket, as holding the left mouse button does. */
+  hold: () => beginAim(),
+  /** Point the aim at a wall point. */
+  aimAt: (x: number, y: number, z: number) => {
+    if (!sim) return;
+    const pl = sim.players[HUMAN];
+    aim.centred = false;
+    aim.yaw = yawTo(pl.x, pl.z, x, z);
+    aim.h = y;
+  },
+  /** Swing, as releasing the left mouse button does. */
+  release: (type?: ShotType) => releaseAim(type),
+  /** Press the serve timing bar, as Space does. With orce, make it a hit or a miss regardless of timing. */
+  qtePress: (force?: 'hit' | 'miss') => { if (force && qte.active && !qte.result) qte.result = force; else qtePress(); },
+  input: (o: { let?: boolean; box?: boolean; skip?: boolean; lunge?: boolean }) => {
+    if (o.let) qLet = true;
+    if (o.box) qBox = true;
+    if (o.skip) qSkip = true;
+    if (o.lunge) qLunge = true;
+  },
+  state: () => {
+    if (!sim) return { mode, screen: ui.screen, phase: 'none', settings, soundRunning: sound.running(), padMode: input.usingPad, padType: input.padKind, model: view.modelStatus, modelInfo: view.modelInfo };
+    const a = aim.holding ? currentAim() : null;
+    return {
+      mode, screen: ui.screen, phase: sim.phase, score: sim.score, games: sim.games, history: sim.gameHistory, server: sim.server,
+      serveBox: sim.serveBox, boxChoice: sim.boxChoice, winner: sim.winner, time: sim.time, stats: sim.stats, toPlay: sim.toPlay,
+      ball: sim.ball.p, canHit: sim.canHit(HUMAN), inReach: sim.inReach(HUMAN),
+      players: sim.players.map((p) => ({
+        x: p.x, z: p.z, face: p.face, endurance: p.endurance, enduranceMax: p.enduranceMax, speed: Math.hypot(p.vx, p.vz), topSpeed: p.speed, sigma: p.sigma,
+        driveSpeed: p.driveSpeed, ready: p.ready, swingT: p.swingT, lunging: !!p.lunge, lungeBonus: p.lungeBonus, shuffling: p.shuffling,
+      })),
+      lastDecision: sim.lastDecision, flags: sim.flags, lastHitter: sim.lastHitter, shots: sim.rallyShots,
+      qte: { ...qte }, lock: { ...lock }, path: view.pathCount(), model: view.modelStatus, modelInfo: view.modelInfo,
+      aim: { holding: aim.holding, centred: aim.centred, yaw: aim.yaw, h: aim.h, point: a ? a.p : null, surface: a ? a.surface : null },
+      lastHumanShot, lastRumble, soundRunning: sound.running(), pauseReasons, pointerLocked: document.pointerLockElement === canvas, settings, padMode: input.usingPad, padType: input.padKind,
+    };
+  },
+};

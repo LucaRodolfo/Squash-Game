@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+
+# build output (Play Squash.bat and the web host both rebuild it)
+dist/
+
+# automated-test leftovers
+e2e/.profile*/
+e2e/shots/
+test-results/
+playwright-report/
+coverage/
+
+# local settings and secrets
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# logs
+*.log
+npm-debug.log*
+
+# editors and OS junk
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

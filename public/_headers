@@ -1,0 +1,6 @@
+# Cloudflare Pages: files under /assets have a hash in their name, so they can be cached for good
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/models/*
+  Cache-Control: public, max-age=86400

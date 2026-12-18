@@ -1,0 +1,995 @@
+// The match simulation: players, serving, rallies, the automatic referee and scoring.
+// Deterministic and fixed-timestep; has no rendering or browser dependencies.
+import { BallState, Contact, newBall, stepBall } from './ball';
+import {
+  BALL_R, BODY_HIT_R, Box, COURT, DT, LUNGE_DIST, LUNGE_SPEED, PLAYER_H, PLAYER_R, REACH, REACH_MAX_Y, REACH_MIN_Y, SHUFFLE_FACTOR,
+  SWING_END, SWING_START, SWING_TOTAL, boxSide,
+} from './constants';
+import { RNG, V3, clamp, clone, distXZ, segDist } from './math';
+import {
+  Decision, FlightEnd, FlightFlags, InterferenceCtx, InterferenceResult, Trace, decideBallHitsNonStriker,
+  decideBallHitsOnReturn, decideInterference, footInBox, gameWon, gamesCall, judgeContact, newFlags, scoreCall,
+  trace, traceIsGood,
+} from './rules';
+import { ServeType, ShotType, aimAtPoint, makeServe, makeShot, perturb, railAimHeight, serveContact, serveVelocity, shotToTarget } from './shots';
+
+export type Phase = 'idle' | 'preServe' | 'live' | 'dead' | 'interval' | 'matchOver';
+export type Idx = 0 | 1;
+const other = (i: Idx): Idx => (i === 0 ? 1 : 0);
+
+export interface Input {
+  mx: number; // -1 left .. +1 right
+  mz: number; // -1 towards the front wall .. +1 towards the back wall
+  swing: ShotType | null; // set on the step the swing starts
+  aimX: number;
+  aimY: number;
+  /** Optional exact launch velocity (the AI plans its own shots). */
+  shotVel: V3 | null;
+  /** Optional planner called at the moment of contact with the ball's position. */
+  shotFn: ((p: V3, heat: number) => V3 | null) | null;
+  /** "Let, please" (Rule 8.2). */
+  let: boolean;
+  /** Choice of service box, when the server is entitled to choose (Rule 5.2). */
+  box: Box | null;
+  /** Agree to end the interval early (Rule 7.2). */
+  skip: boolean;
+  /** The racket is held ready (aiming) but not yet swung. */
+  ready: boolean;
+  /** The point on a wall the player is aiming at; used for the shot when the swing starts. */
+  target: V3 | null;
+  /** Shuffle: slower, costs no endurance. */
+  shuffle: boolean;
+  /** Lunge into the ideal hitting position, if the ball is close enough. */
+  lunge: boolean;
+  /** Serve only: the timing bar was hit, so this is a power serve. */
+  power: boolean;
+  /** The target is an untouched rail set-up (shuffle or lunge): its height is settled at contact. */
+  rail?: boolean;
+}
+export const emptyInput = (): Input => ({ mx: 0, mz: 0, swing: null, aimX: 0, aimY: 0.3, shotVel: null, shotFn: null, let: false, box: null, skip: false, ready: false, target: null, shuffle: false, lunge: false, power: false });
+
+export interface PlayerState {
+  name: string;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  /** -1 when idle, otherwise seconds since the swing started. */
+  swingT: number;
+  swingShot: ShotType;
+  swingAimX: number;
+  swingAimY: number;
+  swingVel: V3 | null;
+  swingFn: Input['shotFn'];
+  swingHit: boolean;
+  aimX: number;
+  aimY: number;
+  speed: number; // top running speed, m/s
+  sigma: number; // base shot error, radians
+  lastHitTime: number;
+  /** Direction the player faces: 0 = the front wall, positive = to the right. */
+  face: number;
+  /** 0..1. Sprinting drains it; standing on the T restores it fastest. */
+  endurance: number;
+  /** Size of the bar: endurance runs from 0 to this, and is refilled only at the start of a game. */
+  enduranceMax: number;
+  shuffling: boolean;
+  ready: boolean;
+  aimTarget: V3 | null;
+  swingTarget: V3 | null;
+  swingRail: boolean;
+  /** Where an active lunge is heading. */
+  lunge: { x: number; z: number } | null;
+  /** Seconds of "perfect position" left after a lunge. */
+  lungeBonus: number;
+  lungeCool: number;
+  /** Pace of this player's rail shot, m/s (strength). */
+  driveSpeed: number;
+  /** How much each of this player's hits warms the ball (strength). */
+  hitHeat: number;
+}
+
+export type SimEvent =
+  | { type: 'swing'; player: Idx }
+  | { type: 'lunge'; player: Idx }
+  | { type: 'hit'; player: Idx; shot: ShotType | 'serve'; speed: number; p: V3 }
+  | { type: 'bounce'; surface: Contact['surface']; p: V3; speed: number; tin: boolean }
+  | { type: 'bodyHit'; player: Idx; p: V3 }
+  | { type: 'rallyEnd'; winner: Idx | null; calls: string[]; detail: string; rule: string }
+  | { type: 'announce'; calls: string[] }
+  | { type: 'serveSetup' }
+  | { type: 'gameEnd'; winner: Idx }
+  | { type: 'matchEnd'; winner: Idx };
+
+export interface Stats {
+  rallies: number;
+  shots: number;
+  longestRally: number;
+  winners: [number, number];
+  errors: [number, number];
+  lets: number;
+  strokes: [number, number];
+  noLets: number;
+  faults: [number, number];
+}
+
+export interface SimOptions {
+  seed?: number;
+  bestOf?: 3 | 5;
+  names?: [string, string];
+  speeds?: [number, number];
+  sigmas?: [number, number];
+  driveSpeeds?: [number, number];
+  hitHeats?: [number, number];
+  /** Size of each player's endurance bar (1 = standard). */
+  endurances?: [number, number];
+  /** Length of the interval between games, seconds (Rule 7.1: maximum 2 minutes). */
+  interval?: number;
+}
+
+const T_SPOT = { x: 0, z: 5.9 };
+/** How quickly a player's velocity follows the controls (1/s). Higher is snappier. */
+export const AGILITY = 10;
+/** Endurance per second of flat-out sprinting, and per second regained on the T in a rally. */
+export const ENDURANCE_DRAIN = 0.013;
+export const ENDURANCE_T_REGEN = 0.03;
+export const T_RADIUS = 0.9;
+const LUNGE_COST = 0.06;
+
+export class Sim {
+  time = 0;
+  phase: Phase = 'idle';
+  rng: RNG;
+  ball: BallState = newBall(0.55);
+  ballVisible = false;
+  players: [PlayerState, PlayerState];
+  flags: FlightFlags = newFlags();
+  lastHitter: Idx = 0;
+  server: Idx = 0;
+  serveBox: Box = 'R';
+  /** The server may choose the box (start of a game, or after a hand-out). */
+  boxChoice = true;
+  score: [number, number] = [0, 0];
+  games: [number, number] = [0, 0];
+  gameHistory: [number, number][] = [];
+  bestOf: 3 | 5;
+  winner: Idx | null = null;
+  events: SimEvent[] = [];
+  stats: Stats = { rallies: 0, shots: 0, longestRally: 0, winners: [0, 0], errors: [0, 0], lets: 0, strokes: [0, 0], noLets: 0, faults: [0, 0] };
+  /** Attempts (swings) by the player due to strike, since the ball came off the front wall. */
+  attempts: [number, number] = [0, 0];
+  /** The striker swung while the opponent was already crowding them (Rule 8.6.3). */
+  private attemptUnderInterference = false;
+  /** The player due to strike has turned (Rule 8.13). */
+  turned = false;
+  /** How the shot now in flight was played. */
+  shotTurned = false;
+  shotFurther = false;
+  rallyShots = 0;
+  rallyStart = 0;
+  deadTimer = 0;
+  intervalTimer = 0;
+  intervalLength: number;
+  preServeTime = 0;
+  /** Seconds the two players have been in continuous body contact. */
+  touching = 0;
+  lastDecision: { call: string; rule: string; reason: string } | null = null;
+  private turnSide = 0;
+  private tenAllCalled = false;
+  private pending: 'serve' | 'game' | 'match' = 'serve';
+  private selfIgnore = true;
+
+  constructor(opts: SimOptions = {}) {
+    this.rng = new RNG(opts.seed ?? 12345);
+    this.bestOf = opts.bestOf ?? 5;
+    this.intervalLength = opts.interval ?? 120;
+    const names = opts.names ?? ['You', 'Opponent'];
+    const speeds = opts.speeds ?? [4.8, 4.4];
+    const sigmas = opts.sigmas ?? [0.012, 0.025];
+    const mk = (i: Idx): PlayerState => ({
+      name: names[i], x: i === 0 ? 1.6 : -1.6, z: 7, vx: 0, vz: 0, swingT: -1, swingShot: 'drive', swingAimX: 0, swingAimY: 0.3,
+      swingVel: null, swingFn: null, swingHit: false, aimX: 0, aimY: 0.3, speed: speeds[i], sigma: sigmas[i], lastHitTime: -10,
+      face: 0, endurance: (opts.endurances ?? [1, 1])[i], enduranceMax: (opts.endurances ?? [1, 1])[i], shuffling: false, ready: false, aimTarget: null, swingTarget: null, swingRail: false, lunge: null, lungeBonus: 0, lungeCool: 0,
+      driveSpeed: (opts.driveSpeeds ?? [29, 29])[i], hitHeat: (opts.hitHeats ?? [0.008, 0.008])[i],
+    });
+    this.players = [mk(0), mk(1)];
+  }
+
+  get names(): [string, string] {
+    return [this.players[0].name, this.players[1].name];
+  }
+
+  /** The player who must play the ball next. */
+  get toPlay(): Idx {
+    return other(this.lastHitter);
+  }
+
+  // ------------------------------------------------------------------ match flow
+
+  /** Rule 5.1: the player who wins the spin of a racket serves first. */
+  startMatch(firstServer?: Idx): void {
+    this.server = firstServer ?? (this.rng.next() < 0.5 ? 0 : 1);
+    this.score = [0, 0];
+    this.games = [0, 0];
+    this.gameHistory = [];
+    this.winner = null;
+    const n = this.names;
+    this.events.push({
+      type: 'announce',
+      calls: [`${n[this.server]} to serve, ${n[other(this.server)]} to receive`, `Best of ${this.bestOf} games`, 'Love-all'],
+    });
+    this.setupServe(true);
+  }
+
+  private setupServe(choice: boolean): void {
+    this.phase = 'preServe';
+    this.boxChoice = choice;
+    this.preServeTime = 0;
+    this.ballVisible = false;
+    this.flags = newFlags(true, this.serveBox);
+    this.attempts = [0, 0];
+    this.turned = false;
+    this.touching = 0;
+    this.placeForServe();
+    this.events.push({ type: 'serveSetup' });
+  }
+
+  private placeForServe(): void {
+    const side = boxSide(this.serveBox);
+    const s = this.players[this.server];
+    const r = this.players[other(this.server)];
+    s.x = side * 2.35; s.z = COURT.SHORT_Z + 0.8; s.vx = s.vz = 0; s.swingT = -1;
+    for (const p of [s, r]) { p.face = 0; p.lunge = null; p.lungeBonus = 0; p.ready = false; }
+    s.face = Math.atan2(side * 0.5 - s.x, s.z);
+    // the receiver waits behind the inner back corner of the box, clear of a normal serve
+    r.x = -side * 1.05; r.z = 7.75; r.vx = r.vz = 0; r.swingT = -1;
+    this.ball.p = { x: s.x - side * 0.25, y: 1.05, z: s.z - 0.3 };
+    this.ball.v = { x: 0, y: 0, z: 0 };
+    this.ball.resting = false;
+  }
+
+  /** Whether player i may strike the ball right now. */
+  canHit(i: Idx): boolean {
+    return this.phase === 'live' && i !== this.lastHitter && this.flags.reachedFront && this.flags.bounces <= 1;
+  }
+
+  inReach(i: Idx): boolean {
+    const pl = this.players[i];
+    const b = this.ball.p;
+    return b.y >= REACH_MIN_Y && b.y <= REACH_MAX_Y && distXZ(pl.x, pl.z, b.x, b.z) <= REACH;
+  }
+
+  // ------------------------------------------------------------------ stepping
+
+  step(inputs: [Input, Input]): void {
+    this.time += DT;
+    switch (this.phase) {
+      case 'preServe':
+        this.stepPreServe(inputs);
+        break;
+      case 'live':
+        this.stepLive(inputs);
+        break;
+      case 'dead':
+        this.movePlayers(inputs, false);
+        stepBall(this.ball, DT, null);
+        this.advanceSwings();
+        this.deadTimer -= DT;
+        if (this.deadTimer <= 0) this.afterDead();
+        break;
+      case 'interval':
+        this.intervalTimer -= DT;
+        // Rule 7.2: play may resume earlier if both players agree
+        if (this.intervalTimer <= 0 || (inputs[0].skip && inputs[1].skip)) this.startNextGame();
+        break;
+      default:
+        break;
+    }
+    // the ball cools slowly whenever it is not being hit
+    this.ball.heat = Math.max(0.3, this.ball.heat - 0.008 * DT);
+  }
+
+  private stepPreServe(inputs: [Input, Input]): void {
+    this.preServeTime += DT;
+    const sv = this.server;
+    const inp = inputs[sv];
+    if (this.boxChoice && inp.box && inp.box !== this.serveBox) {
+      this.serveBox = inp.box;
+      this.flags.serveFrom = this.serveBox;
+      this.placeForServe();
+    }
+    this.movePlayers(inputs, true);
+    const s = this.players[sv];
+    const side = boxSide(this.serveBox);
+    this.ball.p = { x: s.x - side * 0.25, y: 1.05, z: s.z - 0.3 };
+    for (const i of [0, 1] as Idx[]) {
+      this.players[i].aimX = inputs[i].aimX;
+      this.players[i].aimY = inputs[i].aimY;
+      this.players[i].ready = inputs[i].ready;
+      this.players[i].aimTarget = inputs[i].target;
+    }
+    if (inp.swing && this.preServeTime > 0.4) this.doServe(sv, inp);
+  }
+
+  private doServe(i: Idx, inp: Input): void {
+    const pl = this.players[i];
+    const side = boxSide(this.serveBox);
+    const p = serveContact(pl.x, pl.z, this.serveBox, inp.swing === 'lob');
+    const type: ServeType = inp.swing === 'lob' ? 'lob' : inp.swing === 'drive' ? 'power' : 'standard';
+    let v = inp.shotVel
+      ? clone(inp.shotVel)
+      : inp.target
+        ? serveVelocity(inp.swing ?? 'drive', p, inp.target, this.ball.heat, inp.power, this.serveBox)
+        : makeServe(type, p, this.serveBox, inp.aimX, this.ball.heat);
+    v = perturb(v, pl.sigma * 0.8, this.rng);
+    this.ball.p = p;
+    this.ball.v = v;
+    this.ball.resting = false;
+    this.ballVisible = true;
+    this.flags = newFlags(true, this.serveBox);
+    this.lastHitter = i;
+    this.selfIgnore = true;
+    this.attempts = [0, 0];
+    this.turned = false;
+    this.turnSide = 0;
+    this.shotTurned = false;
+    this.shotFurther = false;
+    this.rallyShots = 1;
+    this.rallyStart = this.time;
+    this.phase = 'live';
+    pl.swingT = SWING_START;
+    pl.swingShot = 'drive';
+    pl.swingHit = true;
+    pl.lastHitTime = this.time;
+    this.events.push({ type: 'swing', player: i });
+    this.events.push({ type: 'hit', player: i, shot: 'serve', speed: Math.hypot(v.x, v.y, v.z), p: clone(p) });
+    // Rule 5.7.2: foot fault
+    if (!footInBox(pl.x, pl.z, this.serveBox, pl.face)) {
+      this.stats.faults[i]++;
+      this.endRally(other(i), 'Fault', 'Foot fault: no foot was fully inside the service box', '5.7.2');
+    }
+  }
+
+  /** Top running speed right now: tired players slow down. */
+  topSpeed(i: Idx): number {
+    const pl = this.players[i];
+    return pl.speed * (0.62 + 0.38 * Math.min(1, pl.endurance / 0.25));
+  }
+
+  private movePlayers(inputs: [Input, Input], serving: boolean): void {
+    const blendSprint = 1 - Math.exp(-AGILITY * DT);
+    const blendShuffle = 1 - Math.exp(-AGILITY * 2.6 * DT); // a shuffle answers at once
+    for (const i of [0, 1] as Idx[]) {
+      const pl = this.players[i];
+      const inp = inputs[i];
+      pl.shuffling = inp.shuffle;
+      pl.lungeCool = Math.max(0, pl.lungeCool - DT);
+      pl.lungeBonus = Math.max(0, pl.lungeBonus - DT);
+      if (pl.lunge) {
+        // a lunge is a committed dash to the ideal hitting position
+        const dx = pl.lunge.x - pl.x;
+        const dz = pl.lunge.z - pl.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.06 || this.phase !== 'live') {
+          pl.lunge = null;
+          pl.vx *= 0.2; pl.vz *= 0.2;
+          if (this.phase === 'live') pl.lungeBonus = 1.1;
+        } else {
+          const sp = Math.min(LUNGE_SPEED, d / DT);
+          pl.vx = (dx / d) * sp;
+          pl.vz = (dz / d) * sp;
+        }
+      } else {
+        let mx = clamp(inp.mx, -1, 1);
+        let mz = clamp(inp.mz, -1, 1);
+        const m = Math.hypot(mx, mz);
+        if (m > 1) { mx /= m; mz /= m; }
+        let top = inp.shuffle ? pl.speed * SHUFFLE_FACTOR : this.topSpeed(i);
+        if (pl.swingT >= 0) top *= 0.85;
+        const blend = inp.shuffle ? blendShuffle : blendSprint;
+        pl.vx += (mx * top - pl.vx) * blend;
+        pl.vz += (mz * top - pl.vz) * blend;
+      }
+      pl.x += pl.vx * DT;
+      pl.z += pl.vz * DT;
+      const sp = Math.hypot(pl.vx, pl.vz);
+
+      // endurance lasts a whole game: sprinting costs, and only time on the T during a rally gives
+      // any back. Nothing is recovered between rallies.
+      if (this.phase === 'live') {
+        if (!inp.shuffle && !pl.lunge && sp > pl.speed * 0.56) pl.endurance -= ENDURANCE_DRAIN * DT * (sp / pl.speed);
+        else if (distXZ(pl.x, pl.z, T_SPOT.x, T_SPOT.z) < T_RADIUS) pl.endurance += ENDURANCE_T_REGEN * DT;
+      }
+      pl.endurance = clamp(pl.endurance, 0, pl.enduranceMax);
+
+      // facing: turn into a sprint, otherwise square up to the front wall
+      // (a server waiting to serve stands half-turned, looking where a normal serve goes)
+      let want = this.phase === 'preServe' && pl === this.players[this.server] ? Math.atan2(Math.sign(pl.x) * 0.5 - pl.x, pl.z) : 0;
+      let rate = 3.2;
+      if (inp.shuffle || pl.lunge || pl.lungeBonus > 0) {
+        // shuffling, or set by a lunge: square to the front wall, at once
+        want = 0;
+        rate = 45;
+      } else if (sp > 1.4) { want = Math.atan2(pl.vx, -pl.vz); rate = 11; }
+      let df = want - pl.face;
+      while (df > Math.PI) df -= 2 * Math.PI;
+      while (df < -Math.PI) df += 2 * Math.PI;
+      pl.face += clamp(df, -rate * DT, rate * DT);
+      if (pl.face > Math.PI) pl.face -= 2 * Math.PI;
+      if (pl.face < -Math.PI) pl.face += 2 * Math.PI;
+
+      let x0 = -COURT.HW + PLAYER_R, x1 = COURT.HW - PLAYER_R, z0 = 0.4, z1 = COURT.L - PLAYER_R;
+      if (serving && i === this.server) {
+        // the server stays around the service box (close enough to foot-fault if careless)
+        const side = boxSide(this.serveBox);
+        const a = side * (COURT.HW - COURT.BOX - 0.45);
+        const b = side * (COURT.HW - PLAYER_R);
+        x0 = Math.min(a, b); x1 = Math.max(a, b);
+        z0 = COURT.SHORT_Z - 0.4; z1 = COURT.SHORT_Z + COURT.BOX + 0.4;
+      }
+      if (pl.x < x0) { pl.x = x0; pl.vx = 0; }
+      if (pl.x > x1) { pl.x = x1; pl.vx = 0; }
+      if (pl.z < z0) { pl.z = z0; pl.vz = 0; }
+      if (pl.z > z1) { pl.z = z1; pl.vz = 0; }
+    }
+    if (this.phase === 'live') for (const pl of this.players) if (pl.lunge || pl.lungeBonus > 0) this.lungeSway(pl);
+    // the players are solid: push them apart if they overlap
+    const a = this.players[0];
+    const b = this.players[1];
+    const d = distXZ(a.x, a.z, b.x, b.z);
+    if (d < PLAYER_R * 2) {
+      const nx = d > 1e-6 ? (a.x - b.x) / d : 1;
+      const nz = d > 1e-6 ? (a.z - b.z) / d : 0;
+      const push = (PLAYER_R * 2 - d) / 2;
+      a.x += nx * push; a.z += nz * push;
+      b.x -= nx * push; b.z -= nz * push;
+      this.touching += DT;
+    } else if (d > PLAYER_R * 2 + 0.05) {
+      this.touching = 0;
+    }
+  }
+
+  /**
+   * Where a lunge goes: a comfortable racket's length from the ball, beside its path and never
+   * in it. Available whenever the ball can be played inside lunging range. Of the possible
+   * spots it takes one the ball does not pass through on the way, reached in time if any is.
+   */
+  lungeSpot(i: Idx): { x: number; z: number } | null {
+    const pl = this.players[i];
+    const S = trace(this.ball, this.flags, 1.3).samples;
+    const SAFE = BODY_HIT_R + BALL_R + 0.1;
+    let best: { x: number; z: number } | null = null;
+    let bestScore = -Infinity;
+    for (let k = 0; k < S.length; k += 2) {
+      const s = S[k];
+      if (!s.hittable || s.p.y < 0.12 || s.p.y > 1.6) continue;
+      if (distXZ(pl.x, pl.z, s.p.x, s.p.z) > LUNGE_DIST) continue;
+      // stand beside the ball's line of flight (either side), or straight back from it
+      const dirs: [number, number][] = [];
+      const vl = Math.hypot(s.v.x, s.v.z);
+      if (vl > 0.5) dirs.push([-s.v.z / vl, s.v.x / vl], [s.v.z / vl, -s.v.x / vl]);
+      const ax = pl.x - s.p.x, az = pl.z - s.p.z, al = Math.hypot(ax, az);
+      if (al > 0.05) dirs.push([ax / al, az / al]);
+      if (!dirs.length) dirs.push([s.p.x >= 0 ? -1 : 1, 0]);
+      for (const [dx, dz] of dirs) {
+        const x = clamp(s.p.x + dx * 0.75, -COURT.HW + PLAYER_R, COURT.HW - PLAYER_R);
+        const z = clamp(s.p.z + dz * 0.75, 0.4, COURT.L - PLAYER_R);
+        if (distXZ(x, z, s.p.x, s.p.z) < 0.5) continue; // squeezed against a wall: too close to the ball
+        const travel = distXZ(pl.x, pl.z, x, z);
+        const arrive = travel / LUNGE_SPEED;
+        // how near does the ball come to the body, during the dash and while waiting for it?
+        let clear = Infinity;
+        const last = Math.min(S.length - 1, k + 36);
+        for (let m = 0; m <= last; m++) {
+          const q = S[m];
+          if (q.p.y > PLAYER_H) continue;
+          const f = arrive > 1e-6 ? Math.min(1, q.t / arrive) : 1;
+          clear = Math.min(clear, distXZ(pl.x + (x - pl.x) * f, pl.z + (z - pl.z) * f, q.p.x, q.p.z));
+        }
+        const late = Math.max(0, arrive - s.t);
+        const score = (clear >= SAFE ? 100 : clear * 100) - late * 200 - travel * 2 - s.t;
+        if (score > bestScore) { bestScore = score; best = { x, z }; }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * A player who has lunged never walks into the ball: if it is about to touch the body, they
+   * sway just far enough off its line.
+   */
+  private lungeSway(pl: PlayerState): void {
+    const b = this.ball;
+    if (!this.ballVisible || b.p.y > PLAYER_H) return;
+    const R = BODY_HIT_R + BALL_R + 0.07;
+    // the ball now, and where it will be after this step
+    const nx = b.p.x + b.v.x * DT, nz = b.p.z + b.v.z * DT;
+    const near = segDist(pl.x, pl.z, b.p.x, b.p.z, nx, nz);
+    if (near.d >= R) return;
+    // step straight away from the nearest point of the ball's path
+    let ox = pl.x - near.cx, oz = pl.z - near.cz;
+    let ol = Math.hypot(ox, oz);
+    if (ol < 1e-6) {
+      const vl = Math.hypot(b.v.x, b.v.z);
+      ox = vl > 1e-6 ? -b.v.z / vl : 1; oz = vl > 1e-6 ? b.v.x / vl : 0; ol = 1;
+    }
+    pl.x = clamp(pl.x + (ox / ol) * (R - near.d + 0.005), -COURT.HW + PLAYER_R, COURT.HW - PLAYER_R);
+    pl.z = clamp(pl.z + (oz / ol) * (R - near.d + 0.005), 0.4, COURT.L - PLAYER_R);
+  }
+
+  private advanceSwings(): void {
+    for (const pl of this.players) {
+      if (pl.swingT >= 0) {
+        pl.swingT += DT;
+        if (pl.swingT >= SWING_TOTAL) pl.swingT = -1;
+      }
+    }
+  }
+
+  private stepLive(inputs: [Input, Input]): void {
+    this.movePlayers(inputs, false);
+
+    for (const i of [0, 1] as Idx[]) {
+      const pl = this.players[i];
+      const inp = inputs[i];
+      pl.aimX = inp.aimX;
+      pl.aimY = inp.aimY;
+      pl.ready = inp.ready;
+      pl.aimTarget = inp.target;
+      if (inp.lunge && !pl.lunge && pl.lungeCool <= 0 && pl.endurance >= LUNGE_COST && i !== this.lastHitter) {
+        const spot = this.lungeSpot(i);
+        if (spot) {
+          pl.lunge = spot;
+          pl.endurance -= LUNGE_COST;
+          pl.lungeCool = 1.2;
+          this.events.push({ type: 'lunge', player: i });
+        }
+      }
+      if (inp.let && this.phase === 'live') this.requestLet(i);
+      if (this.phase !== 'live') return;
+      if (inp.swing && pl.swingT < 0) {
+        const isStriker = i !== this.lastHitter && this.flags.reachedFront;
+        // Rule 8.4 / 8.9.2: the referee stops play if the opponent is so close that a swing is unsafe.
+        if (isStriker && this.inReach(i) && this.playerGap() < 0.72) {
+          this.resolveLet(i, this.assessInterference(i), true);
+          return;
+        }
+        pl.swingT = 0;
+        pl.swingShot = inp.swing;
+        pl.swingAimX = inp.aimX;
+        pl.swingAimY = inp.aimY;
+        pl.swingVel = inp.shotVel ? clone(inp.shotVel) : null;
+        pl.swingFn = inp.shotFn;
+        pl.swingTarget = inp.target ? clone(inp.target) : null;
+        pl.swingRail = !!inp.rail;
+        pl.swingHit = false;
+        if (isStriker) {
+          this.attempts[i]++;
+          if (this.playerGap() < 0.95 || this.touching > 0) this.attemptUnderInterference = true;
+        }
+        this.events.push({ type: 'swing', player: i });
+      }
+    }
+
+    // racket meets ball
+    for (const i of [0, 1] as Idx[]) {
+      const pl = this.players[i];
+      if (pl.swingT >= SWING_START && pl.swingT <= SWING_END && !pl.swingHit && this.canHit(i) && this.inReach(i)) {
+        this.doHit(i);
+      }
+    }
+    this.advanceSwings();
+
+    // ball flight
+    const contacts: Contact[] = [];
+    stepBall(this.ball, DT, contacts);
+    for (const c of contacts) {
+      const wasFront = this.flags.reachedFront;
+      const end = judgeContact(this.flags, c);
+      const tin = !!end && end.kind === 'down' && c.surface === 'front';
+      this.events.push({ type: 'bounce', surface: c.surface, p: c.p, speed: c.speed, tin });
+      if (!wasFront && this.flags.reachedFront) this.onFrontWall();
+      if (end) {
+        this.resolveFlightEnd(end);
+        return;
+      }
+    }
+
+    // Rule 9: ball hitting a player
+    const b = this.ball.p;
+    if (b.y < PLAYER_H) {
+      for (const j of [0, 1] as Idx[]) {
+        if (this.selfIgnore && j === this.lastHitter && !this.flags.reachedFront) continue;
+        const pl = this.players[j];
+        if (distXZ(pl.x, pl.z, b.x, b.z) < BODY_HIT_R + BALL_R) {
+          this.ballHitsPlayer(j);
+          return;
+        }
+      }
+    }
+
+    // Rule 8.13: turning - the ball passes behind the striker's body from one side to the other
+    if (this.flags.reachedFront) {
+      const s = this.players[this.toPlay];
+      if (b.z > s.z + 0.12 && Math.abs(b.x - s.x) > 0.12 && distXZ(s.x, s.z, b.x, b.z) < 2.2) {
+        const side = Math.sign(b.x - s.x);
+        if (this.turnSide !== 0 && side !== this.turnSide) this.turned = true;
+        this.turnSide = side;
+      } else if (b.z <= s.z) {
+        this.turnSide = 0;
+      }
+    }
+
+    // safety net: a ball that somehow never dies is replayed (Rule 11.8, ball wedged)
+    if (this.time - this.rallyStart > 240) this.endRally(null, 'Let', 'The rally was stopped', '11.8');
+  }
+
+  private onFrontWall(): void {
+    // the opponent of the hitter becomes the striker (Appendix 1: STRIKER)
+    this.attempts = [0, 0];
+    this.attemptUnderInterference = false;
+    this.turned = false;
+    this.turnSide = 0;
+  }
+
+  private hitQuality(i: Idx): number {
+    const pl = this.players[i];
+    const b = this.ball.p;
+    const d = distXZ(pl.x, pl.z, b.x, b.z);
+    const qd = 1 - clamp((Math.abs(d - 0.75) - 0.3) / 0.45, 0, 1);
+    const qh = 1 - clamp(b.y < 0.15 ? (0.15 - b.y) / 0.15 : b.y > 1.5 ? (b.y - 1.5) / 0.85 : 0, 0, 1);
+    const qs = 1 - clamp((Math.hypot(pl.vx, pl.vz) - 2.5) / 3.5, 0, 1);
+    // a lunge puts the player in the perfect position
+    if (pl.lungeBonus > 0) return 1;
+    return qd * 0.45 + qh * 0.25 + qs * 0.3;
+  }
+
+  private doHit(i: Idx): void {
+    const pl = this.players[i];
+    const q = this.hitQuality(i);
+    const p = this.ball.p;
+    // a rail set-up was aimed before the ball arrived: now that the contact point is known, take
+    // the ball's height here, inside the band that makes a length drive from this spot
+    if (pl.swingRail && pl.swingTarget && pl.swingShot === 'drive' && pl.swingTarget.z <= 0.1) {
+      pl.swingTarget.y = railAimHeight(p, pl.swingTarget.x, this.ball.heat, pl.driveSpeed, p.y);
+    }
+    let v =
+      (pl.swingFn ? pl.swingFn(p, this.ball.heat) : null) ??
+      pl.swingVel ??
+      (pl.swingTarget
+        ? shotToTarget(pl.swingShot, p, pl.swingTarget, this.ball.heat, pl.driveSpeed)
+        : makeShot(pl.swingShot, p, pl.swingAimX, pl.swingAimY, this.ball.heat).v);
+    // accuracy: the player's own error, worse from a poor position, better after a lunge
+    const sigma = pl.sigma * (1 + 3.2 * (1 - q) * (1 - q)) * (pl.lungeBonus > 0 ? 0.45 : 1);
+    pl.lungeBonus = 0;
+    this.ball.heat = Math.min(1, this.ball.heat + pl.hitHeat);
+    v = perturb(v, sigma, this.rng);
+    this.ball.v = v;
+    this.ball.resting = false;
+    this.shotTurned = this.turned;
+    this.shotFurther = this.attempts[i] > 1;
+    this.lastHitter = i;
+    this.selfIgnore = true;
+    this.flags = newFlags(false, this.serveBox);
+    this.attempts = [0, 0];
+    this.turned = false;
+    this.turnSide = 0;
+    this.rallyShots++;
+    this.stats.shots++;
+    pl.swingHit = true;
+    pl.lastHitTime = this.time;
+    this.events.push({ type: 'hit', player: i, shot: pl.swingShot, speed: Math.hypot(v.x, v.y, v.z), p: clone(p) });
+  }
+
+  private resolveFlightEnd(end: FlightEnd): void {
+    const h = this.lastHitter;
+    if (end.kind === 'fault') {
+      this.stats.faults[h]++;
+      this.endRally(other(h), 'Fault', end.detail, '5.8');
+    } else if (end.kind === 'down') {
+      this.stats.errors[h]++;
+      this.endRally(other(h), 'Down', end.detail, '6.2');
+    } else if (end.kind === 'out') {
+      this.stats.errors[h]++;
+      this.endRally(other(h), 'Out', end.detail, '6.2.4');
+    } else {
+      // the ball bounced twice before the opponent could return it
+      this.stats.winners[h]++;
+      const missed = this.attempts[other(h)] > 0;
+      this.endRally(h, missed ? 'Not up' : '', missed ? 'The ball bounced twice before it was struck' : 'The ball bounced twice', '6.2.1');
+    }
+  }
+
+  // ------------------------------------------------------------------ Rule 9
+
+  private predict(maxT = 4): Trace {
+    return trace(this.ball, this.flags, maxT);
+  }
+
+  /** Can this player get a racket to the ball somewhere along the trace? */
+  canReach(i: Idx, tr: Trace, react = 0.15, t0 = 0): boolean {
+    const pl = this.players[i];
+    for (const s of tr.samples) {
+      if (!s.hittable || s.p.y < 0.03 || s.p.y > 2.2) continue;
+      const need = Math.max(0, distXZ(pl.x, pl.z, s.p.x, s.p.z) - (REACH - 0.25));
+      if (need <= pl.speed * Math.max(0, s.t + t0 - react)) return true;
+    }
+    return false;
+  }
+
+  private ballHitsPlayer(j: Idx): void {
+    this.events.push({ type: 'bodyHit', player: j, p: clone(this.ball.p) });
+    const n = this.names;
+    let d: Decision;
+    let striker: Idx;
+    if (!this.flags.reachedFront) {
+      // 9.1: on its way to the front wall, the ball hits the non-striker
+      striker = this.lastHitter;
+      const tr = this.predict();
+      const good = traceIsGood(tr);
+      d = decideBallHitsNonStriker({
+        wouldBeGood: good,
+        direct: tr.wallsBeforeFront === 0,
+        winning: good && !this.canReach(j, tr, 0.25),
+        turned: this.shotTurned,
+        furtherAttempt: this.shotFurther,
+      });
+    } else {
+      // 9.2: on its return from the front wall
+      striker = this.toPlay;
+      const hitStriker = j === striker;
+      const tr = this.predict();
+      d = decideBallHitsOnReturn({
+        hit: hitStriker ? 'striker' : 'nonStriker',
+        strikerAttempts: this.attempts[striker],
+        strikerCausedIt: this.playerGap() < 0.9,
+        strikerCouldReturn: this.canReach(striker, tr, 0),
+        interference: hitStriker ? decideInterference(this.assessInterference(striker)) : null,
+      });
+    }
+    this.ball.v.x *= 0.15; this.ball.v.z *= 0.15; this.ball.v.y *= 0.3;
+    const ns = other(striker);
+    if (d.award === 'let') {
+      this.endRally(null, 'Let', d.reason, d.rule);
+    } else if (d.award === 'striker') {
+      this.stats.strokes[striker]++;
+      this.endRally(striker, `Stroke to ${n[striker]}`, d.reason, d.rule);
+    } else {
+      // the non-striker wins the rally
+      this.endRally(ns, d.rule === '9.1.1' ? 'Down' : '', d.reason, d.rule);
+    }
+  }
+
+  // ------------------------------------------------------------------ Rule 8
+
+  playerGap(): number {
+    const a = this.players[0];
+    const b = this.players[1];
+    return distXZ(a.x, a.z, b.x, b.z);
+  }
+
+  /** Where the striker would have to stand to play the earliest reachable ball. */
+  intercept(i: Idx, tr: Trace): { x: number; z: number; t: number } | null {
+    const pl = this.players[i];
+    for (const s of tr.samples) {
+      if (!s.hittable || s.p.y < 0.03 || s.p.y > 2.2) continue;
+      const d = distXZ(pl.x, pl.z, s.p.x, s.p.z);
+      const need = Math.max(0, d - (REACH - 0.25));
+      if (need <= pl.speed * s.t) {
+        const k = d > 1e-6 ? need / d : 0;
+        return { x: pl.x + (s.p.x - pl.x) * k, z: pl.z + (s.p.z - pl.z) * k, t: s.t };
+      }
+    }
+    return null;
+  }
+
+  /** Gather the facts the referee needs to rule on interference for striker s (Rule 8). */
+  assessInterference(s: Idx): InterferenceCtx {
+    const S = this.players[s];
+    const N = this.players[other(s)];
+    const tr = this.predict();
+    const ip = this.intercept(s, tr);
+    const couldReturn = !!ip && tr.reachedFront;
+    const gap = this.playerGap();
+    const sinceNHit = this.time - N.lastHitTime;
+
+    // access along the direct path to the ball
+    let access: InterferenceCtx['access'] = 'none';
+    let awayX = 0, awayZ = 0;
+    // if the ball cannot be reached at all, judge access along the line to where it dies
+    const lastHittable = [...tr.samples].reverse().find((q) => q.hittable);
+    const goal = ip ?? (lastHittable ? { x: lastHittable.p.x, z: lastHittable.p.z } : null);
+    if (goal) {
+      const sd = segDist(N.x, N.z, S.x, S.z, goal.x, goal.z);
+      const pathLen = distXZ(S.x, S.z, goal.x, goal.z);
+      if (pathLen > 0.25) {
+        if (sd.d < PLAYER_R * 2 + 0.05) access = 'blocked';
+        else if (sd.d < PLAYER_R * 2 + 0.25) access = 'minimal';
+      }
+      awayX = N.x - sd.cx; awayZ = N.z - sd.cz;
+    }
+
+    // room to swing, and freedom to hit the front wall, once the striker is at the ball
+    let swing: InterferenceCtx['swing'] = 'none';
+    let frontWall: InterferenceCtx['frontWall'] = 'none';
+    const atBall = this.flags.reachedFront && this.flags.bounces <= 1 && distXZ(S.x, S.z, this.ball.p.x, this.ball.p.z) <= REACH + 0.25;
+    if (atBall) {
+      if (gap < 0.72) swing = 'prevented';
+      else if (gap < 0.95) swing = 'affected';
+      const plan = S.aimTarget
+        ? { v: aimAtPoint(this.ball.p, this.ball.heat, S.aimTarget, S.driveSpeed), via: S.aimTarget.z < 0.1 ? ('direct' as const) : ('left' as const) }
+        : makeShot('drive', this.ball.p, S.aimX, S.aimY, this.ball.heat);
+      const shotBall: BallState = { p: clone(this.ball.p), v: plan.v, heat: this.ball.heat, resting: false };
+      const blocked = trace(shotBall, newFlags(), 2, { x: N.x, z: N.z });
+      if (blocked.end === 'obstacle' && blocked.obstacle && blocked.obstacle.beforeFront) {
+        frontWall = blocked.obstacle.wallsBefore === 0 && plan.via === 'direct' ? 'direct' : 'viaSideWall';
+      }
+    }
+
+    const nSpeed = Math.hypot(N.vx, N.vz);
+    const al = Math.hypot(awayX, awayZ);
+    const movingAway = al > 1e-6 && (N.vx * awayX + N.vz * awayZ) / al > 0.5;
+    const opponentNoTime = sinceNHit < 0.55;
+    const opponentEffort = opponentNoTime || (nSpeed > 0.8 && (movingAway || access === 'none'));
+
+    let strikerEffort = this.touching > 0 || atBall;
+    if (ip && !strikerEffort) {
+      const dx = ip.x - S.x, dz = ip.z - S.z;
+      const dl = Math.hypot(dx, dz);
+      strikerEffort = dl < 0.6 || (S.vx * dx + S.vz * dz) / Math.max(dl, 1e-6) > 1.0;
+    }
+
+    // would the striker have hit a winner? try the obvious attacking shots
+    let winning = false;
+    if (couldReturn && ip) {
+      const from = { x: ip.x, y: 0.5, z: ip.z };
+      const side = from.x >= 0 ? 1 : -1;
+      const tries: [ShotType, number][] = [['drop', side * 0.9], ['drive', side * 0.95], ['drive', -side * 0.8]];
+      for (const [type, ax] of tries) {
+        const plan = makeShot(type, from, ax, 0.2, this.ball.heat);
+        const t2 = trace({ p: from, v: plan.v, heat: this.ball.heat, resting: false }, newFlags(), 4);
+        if (traceIsGood(t2) && !this.canReach(other(s), t2, 0.3)) { winning = true; break; }
+      }
+    }
+
+    return {
+      couldReturn, strikerEffort, opponentEffort, opponentNoTime, access, swing, frontWall,
+      turned: this.turned, furtherAttempt: this.attempts[s] > 0,
+      playedOn: this.attempts[s] > 0 && this.attemptUnderInterference, winning,
+    };
+  }
+
+  /** Rule 8.2: the striker stops and asks for a let. */
+  requestLet(i: Idx): void {
+    if (this.phase !== 'live' || i === this.lastHitter || this.flags.bounces >= 2) return;
+    const ctx = this.assessInterference(i);
+    if (!this.flags.reachedFront) {
+      // Rule 8.5: if the opponent's shot then goes down or out, the player asking wins the rally
+      const tr = this.predict();
+      if (!traceIsGood(tr)) {
+        this.stats.errors[this.lastHitter]++;
+        this.endRally(i, tr.end === 'out' ? 'Out' : 'Down', "The opponent's return was not good", '8.5');
+        return;
+      }
+    }
+    this.resolveLet(i, ctx);
+  }
+
+  /**
+   * Rule on interference for striker i. When the referee stopped play without being asked
+   * (Rule 8.4), the striker cannot lose the rally for it: the least they get is a let.
+   */
+  private resolveLet(i: Idx, ctx: InterferenceCtx, refereeStopped = false): void {
+    let r: InterferenceResult = decideInterference(ctx);
+    if (refereeStopped && r.result === 'nolet') r = { result: 'let', rule: '8.4', reason: 'Play was stopped for safety' };
+    if (r.result === 'let') {
+      this.endRally(null, refereeStopped ? 'Let' : 'Yes, let', r.reason, r.rule);
+    } else if (r.result === 'stroke') {
+      this.stats.strokes[i]++;
+      this.endRally(i, `Stroke to ${this.names[i]}`, r.reason, r.rule);
+    } else {
+      this.stats.noLets++;
+      this.endRally(other(i), 'No let', r.reason, r.rule);
+    }
+  }
+
+  // ------------------------------------------------------------------ Rule 2: scoring
+
+  private endRally(winner: Idx | null, call: string, detail: string, rule: string): void {
+    this.phase = 'dead';
+    this.deadTimer = 1.9;
+    this.stats.rallies++;
+    this.stats.longestRally = Math.max(this.stats.longestRally, this.rallyShots);
+    this.lastDecision = { call, rule, reason: detail };
+    const calls: string[] = [];
+    if (call) calls.push(call);
+    const n = this.names;
+    this.pending = 'serve';
+    if (winner === null) {
+      // Rule 5.3: after a let the server serves again from the same box
+      this.stats.lets++;
+      this.boxChoice = false;
+      calls.push(scoreCall(this.score[this.server], this.score[other(this.server)]));
+    } else {
+      this.score[winner]++;
+      const sc = this.score;
+      if (gameWon(sc[winner], sc[other(winner)])) {
+        this.games[winner]++;
+        this.gameHistory.push([sc[0], sc[1]]);
+        const need = Math.ceil(this.bestOf / 2);
+        const line = `${sc[winner]}–${sc[other(winner)]}`;
+        if (this.games[winner] >= need) {
+          this.pending = 'match';
+          this.winner = winner;
+          const g = `${this.games[winner]} ${this.games[winner] === 1 ? 'game' : 'games'} to ${this.games[other(winner)] === 0 ? 'love' : this.games[other(winner)]}`;
+          calls.push(`${line}, match to ${n[winner]}, ${g}`);
+        } else {
+          this.pending = 'game';
+          calls.push(`${line}, game to ${n[winner]}`, gamesCall(this.games, n));
+        }
+        // Rule 2.1: the winner of the rally serves next, so the game winner serves first in the next game
+        this.server = winner;
+        this.serveBox = 'R';
+        this.boxChoice = true;
+      } else {
+        if (winner !== this.server) {
+          // hand out: the new server chooses the box (Rule 5.2)
+          calls.push('Hand out');
+          this.server = winner;
+          this.serveBox = 'R';
+          this.boxChoice = true;
+        } else {
+          this.serveBox = this.serveBox === 'R' ? 'L' : 'R';
+          this.boxChoice = false;
+        }
+        const a = sc[this.server];
+        const b = sc[other(this.server)];
+        calls.push(scoreCall(a, b));
+        if (a === 10 && b === 10 && !this.tenAllCalled) {
+          this.tenAllCalled = true;
+          calls.push('A player must win by 2 points');
+        } else {
+          for (const p of [0, 1] as Idx[]) {
+            if (gameWon(sc[p] + 1, sc[other(p)])) {
+              calls.push(this.games[p] === Math.ceil(this.bestOf / 2) - 1 ? 'Match ball' : 'Game ball');
+              break;
+            }
+          }
+        }
+      }
+    }
+    this.events.push({ type: 'rallyEnd', winner, calls, detail, rule });
+  }
+
+  private afterDead(): void {
+    if (this.pending === 'match') {
+      this.phase = 'matchOver';
+      this.ballVisible = false;
+      this.events.push({ type: 'matchEnd', winner: this.winner as Idx });
+    } else if (this.pending === 'game') {
+      this.phase = 'interval';
+      this.intervalTimer = this.intervalLength;
+      this.ballVisible = false;
+      this.events.push({ type: 'gameEnd', winner: this.server });
+    } else {
+      this.setupServe(this.boxChoice);
+    }
+  }
+
+  private startNextGame(): void {
+    this.score = [0, 0];
+    this.tenAllCalled = false;
+    for (const p of this.players) p.endurance = p.enduranceMax; // endurance lasts a game
+    const n = this.names;
+    this.events.push({ type: 'announce', calls: [gamesCall(this.games, n), `${n[this.server]} to serve`, 'Love-all'] });
+    this.setupServe(true);
+  }
+
+  drainEvents(): SimEvent[] {
+    const e = this.events;
+    this.events = [];
+    return e;
+  }
+}
+
+export { T_SPOT };
