@@ -138,6 +138,13 @@ type ScreenName = typeof SCREENS[number];
 // Newest first. Keep past version labels intact when adding a release.
 const devLog = [
   {
+    title: 'Version 0.1.3', date: '18 Dec 2026',
+    changes: [
+      ['Browser performance', 'Smaller player downloads and fewer court draw calls. Menus use less GPU time and paused offline matches stop redrawing.'],
+      ['Adaptive resolution', 'The game responds sooner to slow frames and gradually sharpens the image again when performance recovers.'],
+    ],
+  },
+  {
     title: 'Version 0.1.2', date: '18 Dec 2026',
     changes: [
       ['Feedback', 'Report bugs, suggest features or share feedback from the main menu or pause menu. You can send a report without a name or email.'],
@@ -829,13 +836,14 @@ export class UI {
     ring.style.transform = `translate3d(${(1 + pos.x) * 50}vw,${(1 - pos.y) * 50}vh,0) translate(-50%,-50%)`;
     ring.classList.toggle('ready', ready);
     ring.classList.toggle('boast', boast);
-    ring.dataset.lane = String(swipe.lane);
-    ring.dataset.shot = swipe.shot;
+
     const vertical = swipe.shot === 'lob' ? 'up' : swipe.shot === 'drop' ? 'down' : '';
     const horizontal = swipe.lane < 0 ? 'left' : swipe.lane > 0 ? 'right' : '';
     const direction = [vertical, horizontal].filter(Boolean).join('-');
     if (ring.dataset.direction !== direction) {
       ring.dataset.direction = direction;
+      ring.dataset.lane = String(swipe.lane);
+      ring.dataset.shot = swipe.shot;
       ring.querySelectorAll('path').forEach(path => path.classList.toggle('selected', path.dataset.direction === direction));
     }
   }
@@ -870,6 +878,7 @@ export class UI {
   }
 
   /** The serve timing bar. pos and zone run 0..1 along the bar; null hides it. */
+  private lastQteLabel = '';
   qte(q: { pos: number; zone: [number, number]; result: 'hit' | 'miss' | null } | null): void {
     const box = el('qte');
     box.classList.toggle('hidden', !q);
@@ -878,7 +887,11 @@ export class UI {
     el('qte-zone').style.left = `${q.zone[0] * 100}%`;
     el('qte-zone').style.width = `${(q.zone[1] - q.zone[0]) * 100}%`;
     el('qte-mark').style.left = `${q.pos * 100}%`;
-    el('qte-label').innerHTML = q.result === 'hit' ? 'Power serve!' : q.result === 'miss' ? 'Missed: normal serve' : `<kbd>${this.pad ? PAD_NAMES[this.padKind].a : 'Space'}</kbd> in the green for a power serve`;
+    const label = q.result === 'hit' ? 'Power serve!' : q.result === 'miss' ? 'Missed: normal serve' : `<kbd>${this.pad ? PAD_NAMES[this.padKind].a : 'Space'}</kbd> in the green for a power serve`;
+    if (this.lastQteLabel !== label) {
+      this.lastQteLabel = label;
+      el('qte-label').innerHTML = label;
+    }
   }
 
   /** Show the Marker's call, with the referee's reasoning underneath. */
@@ -897,9 +910,11 @@ export class UI {
     this.toastTimer = seconds;
   }
 
+  private lastHint = '';
   hint(html: string): void {
-    const h = el('hint');
-    if (h.innerHTML !== html) h.innerHTML = html;
+    if (this.lastHint === html) return;
+    this.lastHint = html;
+    el('hint').innerHTML = html;
   }
 
   speed(kmh: number): void {

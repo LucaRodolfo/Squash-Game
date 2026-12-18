@@ -7,7 +7,7 @@ import { AimView, View } from './render/view';
 import { TitleLogo } from './render/title';
 import { AIController, DIFFICULTY } from './sim/ai';
 import { COURT, DT, boxSide } from './sim/constants';
-import { clamp } from './sim/math';
+import { clamp, V3 } from './sim/math';
 import { newFlags, trace } from './sim/rules';
 import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveContact, serveVelocity, yawTo } from './sim/shots';
 import { Net, SERVER_URL } from './net';
@@ -47,7 +47,7 @@ function loadFinished(): void {
   loaderDone = true;
   loadProgress(1);
   loader.classList.add('done');
-  window.setTimeout(() => loader.remove(), 450);
+  window.setTimeout(() => loader.remove(), 230);
 }
 // if the game cannot start at all (no WebGL, say), say so instead of loading for ever
 let started = false;
@@ -58,8 +58,8 @@ window.addEventListener('error', (e) => {
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 // the code has arrived (the first slice of the bar); the player model is the rest
 loadProgress(0.12, 'Loading the court and players…');
-const view: View = new View(canvas, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
 const logo = new TitleLogo();
+const view: View = new View(canvas, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
 started = true;
 const sound = new Sound();
 const settings = loadSettings();
@@ -502,7 +502,8 @@ document.addEventListener('visibilitychange', () => {
   aim.holding = false;
   if (mode === 'playing' && ui.screen === null && !autoplay && !online) { pauseReasons.push('tab hidden'); setPaused(true); }
 });
-window.addEventListener('resize', () => view.resize());
+window.addEventListener('resize', () => { view.resize(); lastDraw = 0; });
+canvas.addEventListener('webglcontextrestored', () => { lastDraw = 0; });
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('mousemove', (e) => {
   if (!aim.holding || aim.source === 'pad' || (e.movementX === 0 && e.movementY === 0)) return;
@@ -901,9 +902,10 @@ function toMenu(): void {
   canvas.classList.remove('playing');
 }
 
+const flightPoints: V3[] = [];
 function refreshLanding(): void {
   if (!sim) return;
-  const tr = trace(sim.ball, sim.flags, 4, null, 1 / 120, 'bounce');
+  const tr = trace(sim.ball, sim.flags, 4, null, 1 / 120, 'bounce', false);
   view.landingPoint = tr.firstBounce;
 }
 
@@ -921,9 +923,9 @@ function previewServe(prediction: boolean): boolean {
   const pl = sim.players[HUMAN];
   const p = serveContact(pl.x, pl.z, sim.serveBox, shotMode() === 'lob');
   const v = serveVelocity(shotMode(), p, a.p, sim.ball.heat, qte.result === 'hit', sim.serveBox);
-  const tr = trace({ p, v, heat: sim.ball.heat, resting: false }, newFlags(true, sim.serveBox), 4, null, DT);
+  const tr = trace({ p, v, heat: sim.ball.heat, resting: false }, newFlags(true, sim.serveBox), 4, null, DT, prediction ? null : 'bounce', prediction ? flightPoints : false);
   view.landingPoint = tr.firstBounce;
-  view.setPath(prediction ? [p, ...tr.samples.map((s) => s.p)] : null, true);
+  view.setPath(prediction ? flightPoints : null, true);
   return true;
 }
 
@@ -939,8 +941,8 @@ function showFlight(): void {
     return;
   }
   if (!prediction || sim.phase !== 'live' || timeScale > 4) { view.setPath(null); return; }
-  const tr = trace(sim.ball, sim.flags, 3, null, DT);
-  view.setPath([sim.ball.p, ...tr.samples.map((s) => s.p)]);
+  trace(sim.ball, sim.flags, 3, null, DT, null, flightPoints);
+  view.setPath(flightPoints);
 }
 
 /** Advance and draw the serve timing bar. */
@@ -1107,15 +1109,23 @@ function drawBlended(s: Sim, alpha: number, draw: () => void): void {
 // ------------------------------------------------------------------ main loop
 let last = performance.now();
 let prevFrame = last;
+let lastDraw = 0;
+let previousScreen: typeof ui.screen = null;
+let lastMatchFrame = false;
 let squeakCool = 0;
 const prevVel = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
 
+function frameTick(now: number): void { frame(now); }
 function frame(now: number, background = false): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   ui.tick(dt);
-  if (loaderDone && !document.hidden && !feedback.dialog.open) feedback.sample(now - prevFrame);
-  if (loaderDone && !document.hidden) view.adapt((now - prevFrame) / 1000);
+  const matchFrame = loaderDone && !document.hidden && mode === 'playing' && !background;
+  if (matchFrame && lastMatchFrame) {
+    feedback.sample(now - prevFrame);
+    view.adapt((now - prevFrame) / 1000);
+  }
+  lastMatchFrame = matchFrame;
   prevFrame = now;
   if (!loaderDone && view.modelStatus !== 'loading' && logo.ready) {
     if (logo.failed) zero.textContent = '0';
@@ -1124,6 +1134,18 @@ function frame(now: number, background = false): void {
   input.poll();
   handlePad(dt);
 
+  // Keep controls, networking and DOM updates responsive even when the 3D
+  // backdrop is static. Never throttle a live match behind an online menu.
+  const screen = ui.screen;
+  const drawInterval = mode === 'paused' ? Infinity : !sim ? 1000 / 30 - 1 : 0;
+  if (!DESKTOP && !background && loaderDone && lastDraw && previousScreen === screen
+      && now - lastDraw < drawInterval) {
+    onlineSend(now);
+    requestAnimationFrame(frameTick);
+    return;
+  }
+  const drawDt = lastDraw ? Math.min(0.1, (now - lastDraw) / 1000) : dt;
+  if (!background) { lastDraw = now; previousScreen = screen; }
   if (sim && mode === 'playing') {
     acc += dt * timeScale * pace();
     const base = humanInput();
@@ -1186,7 +1208,7 @@ function frame(now: number, background = false): void {
         toMenu();
         sound.applause(3);
         ui.notice('Tutorial complete', 'You earned three points against Easy. You’re ready for a match!');
-        requestAnimationFrame(t => frame(t));
+        requestAnimationFrame(frameTick);
         return;
       }
       if (tutorial?.match && sim.phase === 'matchOver') { startMatch(tutorial); break; }
@@ -1226,7 +1248,7 @@ function frame(now: number, background = false): void {
   } else if (sim) {
     view.update(sim, 0, HUMAN, null, false);
   } else if (ui.screen !== 'title') {
-    view.updateMenuCamera(dt);
+    view.updateMenuCamera(drawDt);
   }
   onlineSend(now);
   if (background) return;
@@ -1236,9 +1258,9 @@ function frame(now: number, background = false): void {
   if (sim) ui.playerTags(view.playerScreen(0), view.playerScreen(1), ballPos);
   const swipe = aim.holding && playable() && !autoplay ? aim.swipe : null;
   ui.swipeRing(swipe, ballPos, boastSelected(), !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0);
-  requestAnimationFrame((t) => frame(t));
+  requestAnimationFrame(frameTick);
 }
-requestAnimationFrame((t) => frame(t));
+requestAnimationFrame(frameTick);
 
 // A hidden tab gets no animation frames, and its timers are slowed to a crawl, which would freeze
 // an online match for the other player. A worker's timer is not slowed, so it keeps the match

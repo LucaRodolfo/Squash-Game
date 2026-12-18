@@ -37,7 +37,7 @@ export function aimFrontWall(p: V3, heat: number, tx: number, ty: number, speed:
   let s = speed;
   let v = launchToward(p, virt, s);
   for (let i = 0; i < 7; i++) {
-    const tr = trace(ballAt(p, v, heat), newFlags(), 3, null, 1 / 120, 'front');
+    const tr = trace(ballAt(p, v, heat), newFlags(), 3, null, 1 / 120, 'front', false);
     if (!tr.frontPoint) {
       // fell short or went out: hit harder and a little higher
       s *= 1.12;
@@ -52,13 +52,13 @@ export function aimFrontWall(p: V3, heat: number, tx: number, ty: number, speed:
     virt.y -= ey;
     v = launchToward(p, virt, s);
   }
-  const check = trace(ballAt(p, v, heat), newFlags(), 3, null, 1 / 120, 'front');
+  const check = trace(ballAt(p, v, heat), newFlags(), 3, null, 1 / 120, 'front', false);
   return check.frontPoint ? v : null;
 }
 
 /** Where a shot first bounces after the front wall. z is "unfolded" past the back wall if it got there first. */
 export function landing(p: V3, v: V3, heat: number): { x: number; z: number } | null {
-  const tr = trace(ballAt(p, v, heat), newFlags(), 4, null, 1 / 120, 'bounce');
+  const tr = trace(ballAt(p, v, heat), newFlags(), 4, null, 1 / 120, 'bounce', false);
   if (!tr.firstBounce) return null;
   const z = tr.backBeforeBounce ? 2 * COURT.L - tr.firstBounce.z : tr.firstBounce.z;
   return { x: tr.firstBounce.x, z };
@@ -127,7 +127,7 @@ export function makeShot(type: ShotType, p: V3, aimX: number, aimY: number, heat
       const cand = aimFrontWall(p, heat, tx, 0.8 + ay * 1.3, sp);
       if (!cand) continue;
       v = cand;
-      const tr = trace(ballAt(p, cand, heat), newFlags(), 4);
+      const tr = trace(ballAt(p, cand, heat), newFlags(), 4, null, 1 / 120, null, false);
       if (tr.end !== 'out') break;
     }
   }
@@ -165,7 +165,7 @@ export function makeServe(type: ServeType, p: V3, box: Box, aimX: number, heat: 
     else v = solveToLanding(p, heat, 2.3, lx, 7.3 - dz, 24);
     if (!v) continue;
     fallback = fallback ?? v;
-    const tr = trace(ballAt(p, v, heat), newFlags(true, box), 4);
+    const tr = trace(ballAt(p, v, heat), newFlags(true, box), 4, null, 1 / 120, null, false);
     if (tr.end === 'twoBounces') return v;
   }
   return fallback ?? launchToward(p, { x: side * 0.4, y: 2.8, z: BALL_R }, 16);
@@ -309,7 +309,7 @@ export function driveToTarget(p: V3, target: V3, heat: number, driveSpeed: numbe
   // it sails out. Then the search has stopped on the edge of going out, so step back from it.
   if (bestErr > DRIVE_DEPTH_SLACK) {
     for (let i = 0; i < 6; i++) {
-      const tr = trace(ballAt(p, aimAtPoint(p, heat, target, bestS * 1.06), heat), newFlags(), 4, null, DT, 'bounce');
+      const tr = trace(ballAt(p, aimAtPoint(p, heat, target, bestS * 1.06), heat), newFlags(), 4, null, DT, 'bounce', false);
       if (tr.firstBounce) break;
       bestS *= 0.95;
       best = aimAtPoint(p, heat, target, bestS);
@@ -370,7 +370,7 @@ export function serveToTarget(type: ShotType, p: V3, target: V3, heat: number): 
 /** Would this serve be good: front wall above the service line, first bounce in the opposite quarter? */
 export function serveIsGood(p: V3, v: V3, heat: number, box: Box): boolean {
   // stepped exactly as the simulation steps the ball, so the answer matches what will happen
-  const tr = trace({ p: clone(p), v: clone(v), heat, resting: false }, newFlags(true, box), 4, null, DT, 'bounce');
+  const tr = trace({ p: clone(p), v: clone(v), heat, resting: false }, newFlags(true, box), 4, null, DT, 'bounce', false);
   return !!tr.firstBounce && tr.end === 'timeout';
 }
 

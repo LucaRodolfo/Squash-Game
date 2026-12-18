@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BALL_R, COURT, LUNGE_DIST, REACH, sideOutHeight } from '../sim/constants';
 import { V3 } from '../sim/math';
 import { FOOT_R, feetOf, footInBox, footWhollyInBox } from '../sim/rules';
 import { Sim } from '../sim/sim';
+import { FrameBudget } from './frameBudget';
 import { Avatar } from './avatar';
 import { BoostSparks } from './boostSparks';
 import { CEL, LOOK } from './cel';
@@ -93,6 +95,7 @@ function quad(a: number[], b: number[], c: number[], d: number[], mat: THREE.Mat
 
 interface Mark {
   mesh: THREE.Mesh;
+  size: number;
   life: number;
 }
 
@@ -148,7 +151,10 @@ export class View {
   private blob: THREE.Mesh;
   private trail!: THREE.Mesh;
   private trailPos: { x: number; y: number; z: number; heat: number }[] = [];
-  private fx: { mesh: THREE.Mesh; life: number; max: number; grow: number; face: boolean }[] = [];
+  private markGeometry = new THREE.RingGeometry(0.55, 1, 20);
+  private impactCore = new THREE.CircleGeometry(0.8, 20);
+  private impactRing = new THREE.RingGeometry(1, 1.22, 28);
+  private fx: { mesh: THREE.Mesh; size: number; life: number; max: number; grow: number; face: boolean }[] = [];
   private marks: Mark[] = [];
   /**
    * Materials for the hit flashes and bounce marks are reused, never thrown away. Disposing the
@@ -158,14 +164,14 @@ export class View {
   private fxMats: THREE.MeshBasicMaterial[] = [];
   private markMats: THREE.MeshBasicMaterial[] = [];
   private fxMat(col: THREE.Color | number): THREE.MeshBasicMaterial {
-    const m = this.fxMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false });
+    const m = this.fxMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, toneMapped: false });
     m.color.set(col);
     m.opacity = 1;
     m.userData.peak = undefined;
     return m;
   }
   private markMat(col: number): THREE.MeshBasicMaterial {
-    const m = this.markMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    const m = this.markMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
     m.color.set(col);
     m.opacity = 0.75;
     return m;
@@ -206,7 +212,7 @@ export class View {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     // asking the driver whether every shader compiled stalls the frame
     this.renderer.debug.checkShaderErrors = false;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap; // crisp-edged shadows suit the cel look
     this.renderer.toneMapping = THREE.NeutralToneMapping; // keeps colours saturated
@@ -223,20 +229,33 @@ export class View {
     for (const burst of this.sparks) this.scene.add(burst.mesh);
     // swap in the real player model once it has loaded
     const progress = [0, 0];
-    const load = async (female: boolean, url?: string) => {
-      const asset = await loadPlayerAsset(url, f => {
+    const load = async (female: boolean) => {
+      const base = 'models/player_model_blue' + (female ? '_female' : '');
+      const progressForPlayer = (f: number | null) => {
         progress[Number(female)] = f ?? 0;
         onLoad?.((progress[0] + progress[1]) / 2);
-      });
+      };
+      const original = () => loadPlayerAsset(base + '.glb', progressForPlayer);
+      const asset = window.desktop ? await original()
+        : await loadPlayerAsset(base + '.web.glb', progressForPlayer).catch(original);
       this.roster.set(female, [new ModelAvatar(asset, false),
         new ModelAvatar(asset, true), new ModelAvatar(asset, false)]);
       this.selectPlayers(!!this.picks[0], !!this.picks[1]);
       this.selectPortrait(this.menuFemale);
       return asset;
     };
-    Promise.all([load(false), load(true, 'models/player_model_blue_female.glb')]).then(([asset]) => {
+    Promise.all([load(false), load(true)]).then(([asset]) => {
       const hooked = this.roster.get(false)![0].hooked;
       this.modelInfo = { bones: hooked.bones, clips: hooked.clips, allBones: asset.boneNames, allClips: asset.clipNames };
+      // Warm the actual skins, court textures and shadow targets before the first serve.
+      if (!window.desktop && this.inMenu) {
+        this.warmUp();
+        this.camera.position.set(0, 5, COURT.L + 6.3);
+        this.camera.lookAt(0, 1.25, 3);
+        for (const a of this.avatars) a.root.visible = true;
+        this.renderer.render(this.scene, this.camera);
+        for (const a of this.avatars) a.root.visible = false;
+      }
       this.modelStatus = 'ready';
     }).catch((e: Error) => {
       this.modelStatus = 'failed: ' + e.message;
@@ -267,7 +286,7 @@ export class View {
     for (let i = 0; i < TRAIL_N - 1; i++) ti.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
     tg.setIndex(ti);
     tg.setDrawRange(0, 0);
-    this.trail = new THREE.Mesh(tg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
+    this.trail = new THREE.Mesh(tg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.trail.frustumCulled = false;
     this.trail.renderOrder = 2;
     this.scene.add(this.trail);
@@ -292,12 +311,12 @@ export class View {
     // predicted flight of the ball: a thin, faint blue line
     // (a ribbon facing the camera, because WebGL lines are always one pixel wide)
     const pg = new THREE.BufferGeometry();
-    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PATH_MAX * 2 * 3), 3));
+    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PATH_MAX * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
     const idx: number[] = [];
     for (let i = 0; i < PATH_MAX - 1; i++) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
     pg.setIndex(idx);
     pg.setDrawRange(0, 0);
-    this.pathLine = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ color: 0x0a2f8f, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide }));
+    this.pathLine = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ color: 0x0a2f8f, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
     this.pathLine.frustumCulled = false;
     this.pathLine.renderOrder = 3;
     this.scene.add(this.pathLine);
@@ -327,11 +346,12 @@ export class View {
     }
 
     this.resize();
-    this.warmUp();
+    if (window.desktop) this.warmUp();
   }
 
   private buildCourt(): void {
     const { L, HW, W, CEILING, LINE } = COURT;
+    const start = this.scene.children.length;
     const wood = woodTexture();
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, L), new THREE.MeshStandardMaterial({ map: wood, roughness: 0.85, metalness: 0 }));
     floor.rotation.x = -Math.PI / 2;
@@ -396,7 +416,7 @@ export class View {
     // glass back wall with its out line along the top edge
     const glass = new THREE.Mesh(
       new THREE.PlaneGeometry(W, COURT.BACK_OUT),
-      new THREE.MeshPhysicalMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.07, roughness: 0.05, side: THREE.DoubleSide, depthWrite: false }),
+      new THREE.MeshPhysicalMaterial({ color: 0xbfe3ff, transparent: true, opacity: 0.07, roughness: 0.05, side: THREE.DoubleSide, depthWrite: false, forceSinglePass: true }),
     );
     glass.position.set(0, COURT.BACK_OUT / 2, L);
     this.scene.add(glass);
@@ -414,6 +434,26 @@ export class View {
     // lighting gantry over the court
     const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff6e0 });
     for (const z of [1.6, 4.9, 8.2]) for (const x of [-1.9, 1.9]) addBox(1.5, 0.05, 0.35, x, CEILING + 0.6, z, lampMat);
+    // Bake same-material court details into one draw per material. All of these
+    // pieces are rigid and the shader only needs positions (no textures).
+    const court = this.scene.children.slice(start) as THREE.Mesh[];
+    for (const m of court) {
+      m.updateMatrix();
+      m.matrixAutoUpdate = false;
+    }
+    for (const material of [red, lampMat, frameMat]) {
+      const pieces = court.filter(m => m.material === material);
+      const parts = pieces.map(m => {
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+        g.deleteAttribute('uv');
+        return g.applyMatrix4(m.matrix);
+      });
+      const batch = new THREE.Mesh(mergeGeometries(parts), material);
+      batch.matrixAutoUpdate = false;
+      this.scene.remove(...pieces);
+      this.scene.add(batch);
+      for (const g of parts) g.dispose();
+    }
   }
 
   private buildLights(): void {
@@ -433,28 +473,19 @@ export class View {
     this.keyLight = key;
   }
 
-  /** 1 = full sharpness. Lowered automatically on a machine that cannot keep up. */
-  resScale = 1;
-  private slowFor = 0;
-  private frameAvg = 0;
-  /**
-   * Call once a frame with the real time since the last one. If the picture stays below about
-   * 45 frames a second for a couple of seconds, draw fewer pixels (and a smaller shadow map):
-   * a slightly softer image is far better than a slow game. It never goes back up by itself,
-   * so the sharpness cannot flicker up and down.
-   */
+  private budget = new FrameBudget();
+  get resScale(): number { return this.budget.scale; }
+
   adapt(dt: number): void {
-    if (dt <= 0 || dt >= 0.05) return; // a hidden tab or a one-off stall says nothing about speed
-    this.frameAvg = this.frameAvg === 0 ? dt : this.frameAvg + (dt - this.frameAvg) * 0.05;
-    this.slowFor = this.frameAvg > 0.022 ? this.slowFor + dt : 0;
-    if (this.slowFor < 2 || this.resScale <= 0.5) return;
-    this.slowFor = 0;
-    this.frameAvg = 0;
-    this.resScale = Math.max(0.5, this.resScale * 0.8);
-    if (this.resScale < 0.7 && this.keyLight && this.keyLight.shadow.mapSize.x > 1024) {
-      this.keyLight.shadow.mapSize.set(1024, 1024);
-      this.keyLight.shadow.map?.dispose();
-      this.keyLight.shadow.map = null;
+    if (!this.budget.sample(dt)) return;
+    const light = this.keyLight;
+    if (light) {
+      const size = this.resScale <= 0.8 ? 1024 : this.resScale >= 0.99 ? 2048 : light.shadow.mapSize.x;
+      if (size !== light.shadow.mapSize.x) {
+        light.shadow.mapSize.set(size, size);
+        light.shadow.map?.dispose();
+        light.shadow.map = null;
+      }
     }
     this.resize();
   }
@@ -464,8 +495,10 @@ export class View {
     const w = window.innerWidth;
     const h = window.innerHeight;
     // the pixel ratio changes with browser zoom and when the window moves to another monitor
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.resScale);
-    this.renderer.setSize(w, h, false);
+    // Avoid supersampling millions of extra pixels on high-DPI displays.
+    // Resize the drawing buffer once instead of reallocating it twice.
+    const maxRatio = window.desktop ? 2 : Math.max(1, Math.sqrt(3_686_400 / (w * h)));
+    this.renderer.setDrawingBufferSize(w, h, Math.min(window.devicePixelRatio, 2, maxRatio) * this.resScale);
     this.camera.aspect = w / h;
     // keep the whole width of the court in view on narrow windows
     this.camera.fov = w / h < 1.5 ? 54 : 46;
@@ -477,7 +510,7 @@ export class View {
     const size = 0.05 + Math.min(0.1, speed * 0.004);
     if (!['floor', 'front', 'back', 'left', 'right'].includes(surface)) return;
     const mat = this.markMat(tin ? 0xff3b30 : 0xf2f6ff);
-    const m = new THREE.Mesh(new THREE.RingGeometry(size * 0.55, size, 20), mat);
+    const m = new THREE.Mesh(this.markGeometry, mat);
     m.position.set(p.x, p.y, p.z);
     if (surface === 'floor') { m.rotation.x = -Math.PI / 2; m.position.y = EPS * 2; }
     else if (surface === 'front') m.position.z = tin ? 0.05 : EPS * 2;
@@ -486,24 +519,24 @@ export class View {
     else if (surface === 'right') { m.rotation.y = -Math.PI / 2; m.position.x = COURT.HW - EPS * 2; }
     else return;
     this.scene.add(m);
-    this.marks.push({ mesh: m, life: tin ? 1.4 : 0.7 });
+    this.marks.push({ mesh: m, size, life: tin ? 1.4 : 0.7 });
   }
 
   /** A clean hit: a flash where the ball was struck, an arc where the racket swept, a flash on the hitter. */
   hitFx(p: V3, speed: number, player: number): void {
     const heat = Math.min(1, Math.max(0, (speed - 12) / (LOOK.trailHotSpeed - 12)));
     const colour = new THREE.Color(LOOK.trailSlow).lerp(new THREE.Color(LOOK.trailFast), heat);
-    const add = (geo: THREE.BufferGeometry, col: THREE.Color | number, life: number, grow: number, face: boolean): THREE.Mesh => {
+    const add = (geo: THREE.BufferGeometry, col: THREE.Color | number, life: number, grow: number, face: boolean, size = 1): THREE.Mesh => {
       const m = new THREE.Mesh(geo, this.fxMat(col));
       m.renderOrder = 6;
       this.scene.add(m);
-      this.fx.push({ mesh: m, life, max: life, grow, face });
+      this.fx.push({ mesh: m, size, life, max: life, grow, face });
       return m;
     };
     // impact: a white core that pops and a coloured ring that snaps outwards
     const size = 0.07 + heat * 0.1;
-    add(new THREE.CircleGeometry(size * 0.8, 20), 0xffffff, 0.07, 0.6, true).position.set(p.x, p.y, p.z);
-    add(new THREE.RingGeometry(size, size * 1.22, 28), colour, 0.14, 1.3 + heat * 1.2, true).position.set(p.x, p.y, p.z);
+    add(this.impactCore, 0xffffff, 0.07, 0.6, true, size).position.set(p.x, p.y, p.z);
+    add(this.impactRing, colour, 0.14, 1.3 + heat * 1.2, true, size).position.set(p.x, p.y, p.z);
     // swing arc: a slice of ring around the hitter, through the ball
     const a = this.avatars[player];
     if (a) {
@@ -538,16 +571,15 @@ export class View {
     if (!points || points.length < 2) { g.setDrawRange(0, 0); this.pathN = 0; return; }
     // thin the points out to fit, always keeping the last one
     const step = Math.max(1, Math.ceil(points.length / (PATH_MAX - 1)));
-    const pts: V3[] = [];
-    for (let i = 0; i < points.length - 1; i += step) pts.push(points[i]);
-    pts.push(points[points.length - 1]);
+    const last = points.length - 1;
+    const count = Math.ceil(last / step) + 1;
     const pos = g.getAttribute('position') as THREE.BufferAttribute;
     const cam = this.camera.position;
     const k = strong ? 0.0021 : 0.0017; // half-width as a fraction of the distance: a few pixels on screen
     let sx = 0, sy = 1, sz = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    for (let i = 0; i < count; i++) {
+      const p = points[Math.min(last, i * step)];
+      const a = points[Math.max(0, (i - 1) * step)], b = points[Math.min(last, (i + 1) * step)];
       const tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
       const cx = cam.x - p.x, cy = cam.y - p.y, cz = cam.z - p.z;
       // sideways on screen: across both the direction of flight and the line of sight
@@ -558,9 +590,11 @@ export class View {
       pos.setXYZ(2 * i, p.x + sx * w, p.y + sy * w, p.z + sz * w);
       pos.setXYZ(2 * i + 1, p.x - sx * w, p.y - sy * w, p.z - sz * w);
     }
+    pos.clearUpdateRanges();
+    pos.addUpdateRange(0, count * 6);
     pos.needsUpdate = true;
-    this.pathN = pts.length;
-    g.setDrawRange(0, (pts.length - 1) * 6);
+    this.pathN = count;
+    g.setDrawRange(0, (count - 1) * 6);
     (this.pathLine.material as THREE.MeshBasicMaterial).opacity = strong ? 0.95 : 0.8;
   }
 
@@ -571,6 +605,7 @@ export class View {
     const live = sim.phase === 'live' || sim.phase === 'dead' || sim.phase === 'preServe';
     for (const i of [0, 1] as const) {
       this.avatars[i].root.visible = sim.phase !== 'idle' && !(sim.soloPractice && i === 1);
+      if (!this.avatars[i].root.visible) { this.sparks[i].mesh.visible = false; continue; }
       this.avatars[i].update(dt, sim.players[i], b, sim.ballVisible);
       this.avatars[i].frame?.(this.camera, dt);
       this.sparks[i].update(sim.players[i], this.avatars[i]);
@@ -633,11 +668,11 @@ export class View {
       const u = 1 - Math.max(0, f.life) / f.max;
       const fm = f.mesh.material as THREE.MeshBasicMaterial;
       fm.opacity = (1 - u * u) * ((fm.userData.peak as number | undefined) ?? 1);
-      f.mesh.scale.setScalar(1 + f.grow * u);
+      f.mesh.scale.setScalar(f.size * (1 + f.grow * u));
       if (f.face) f.mesh.quaternion.copy(this.camera.quaternion);
       if (f.life <= 0) {
         this.scene.remove(f.mesh);
-        f.mesh.geometry.dispose();
+        if (f.mesh.geometry !== this.impactCore && f.mesh.geometry !== this.impactRing) f.mesh.geometry.dispose();
         this.fxMats.push(fm);
         this.fx.splice(i, 1);
       }
@@ -647,10 +682,9 @@ export class View {
       const mk = this.marks[i];
       mk.life -= dt;
       (mk.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, mk.life) * 1.1;
-      mk.mesh.scale.setScalar(1 + (0.7 - Math.min(0.7, mk.life)) * 1.2);
+      mk.mesh.scale.setScalar(mk.size * (1 + (0.7 - Math.min(0.7, mk.life)) * 1.2));
       if (mk.life <= 0) {
         this.scene.remove(mk.mesh);
-        mk.mesh.geometry.dispose();
         this.markMats.push(mk.mesh.material as THREE.MeshBasicMaterial);
         this.marks.splice(i, 1);
       }
@@ -704,9 +738,10 @@ export class View {
 
     // the server's feet: green when wholly inside the box (one is enough), red when not
     const showFeet = sim.phase === 'preServe' && sim.server === human;
-    const feet = feetOf(me.x, me.z, me.face);
+    const feet = showFeet ? feetOf(me.x, me.z, me.face) : null;
     this.footMarks.forEach((m, k) => {
       m.visible = showFeet;
+      if (!feet) return;
       m.position.set(feet[k].x, EPS * 4, feet[k].z);
       (m.material as THREE.MeshBasicMaterial).color.setHex(footWhollyInBox(feet[k], sim.serveBox) ? 0x38e07b : 0xe5484d);
     });

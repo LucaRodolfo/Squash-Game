@@ -280,7 +280,7 @@ input.name { width: 190px; }
 #toast:has(+ #hud:not(.hidden)) { left: 1vw; top: 2vh; transform: none; max-width: 18vw; font-size: 13px; text-align: left; padding: 7px; }
 
 /* Loading */
-#loading { z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(120deg,#081339f5,#102965e6),url('/court.svg') center/cover; transition: opacity .4s; }
+#loading { z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; background: linear-gradient(120deg,#081339f5,#102965e6),url('/court.svg') center/cover; transition: opacity .2s; }
 #loading.done { opacity: 0; pointer-events: none; }
 #loading .name { font-size: min(19vw,16vh); }
 #loading .bar { width: min(360px,70vw); height: 8px; transform: skew(-16deg); background: #ffffff26; overflow: hidden; }

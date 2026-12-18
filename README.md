@@ -393,6 +393,18 @@ and shot shapes in `shotToTarget` (`src/sim/shots.ts`).
   back wall line 2130 mm, tin 480 mm, short line 4260 mm from the back wall, 1600 mm service
   boxes, 50 mm lines.
 
+## Browser performance
+
+After `npm run build`, run `node e2e/browser-perf.mjs 10` to measure a cold
+load, a 1280×720 automated match and a half-second pause in a headless browser.
+Pass a second argument pointing to an older build directory for comparisons.
+Check the reported resolution scale when comparing frame times across machines.
+
+When replacing a character GLB, run `node tools/web-models.mjs` and include both
+generated `.web.glb` files in the release. The browser copies use a WebP colour
+map and omit the extra maps the cel shader ignores. The desktop game and the
+browser fallback use the original GLBs. Both scripts use Edge or Playwright Chromium.
+
 ## Feedback inbox
 
 Open [Cloudflare D1](https://dash.cloudflare.com/?to=/:account/workers/d1), select **bageled-feedback**, then **Console**.

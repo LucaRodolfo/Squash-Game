@@ -170,6 +170,9 @@ export function trace(
   obstacle: Obstacle | null = null,
   dt = 1 / 120,
   stop: 'front' | 'bounce' | null = null,
+  // AI interception needs full samples. Solvers only need the result, and
+  // the prediction ribbon can reuse its position buffer at the same timestep.
+  record: boolean | V3[] = true,
 ): Trace {
   const b = copyBall(ball);
   const f: FlightFlags = { ...flags };
@@ -182,6 +185,18 @@ export function trace(
     firstBounce: null,
     backBeforeBounce: false,
     obstacle: null,
+  };
+  const path = typeof record === 'boolean' ? null : record;
+  let count = 0;
+  const append = (p: V3) => {
+    const v = path![count] ?? (path![count] = { x: 0, y: 0, z: 0 });
+    v.x = p.x; v.y = p.y; v.z = p.z;
+    count++;
+  };
+  if (path) append(b.p);
+  const finish = () => {
+    if (path) path.length = count;
+    return out;
   };
   const contacts: Contact[] = [];
   let backSeen = false;
@@ -196,7 +211,7 @@ export function trace(
         if (stop === 'front' && !end) {
           out.reachedFront = true;
           out.wallsBeforeFront = f.wallsBeforeFront;
-          return out;
+          return finish();
         }
       }
       if (f.reachedFront && c.surface === 'back' && f.bounces === 0) backSeen = true;
@@ -206,14 +221,14 @@ export function trace(
         if (stop === 'bounce' && !end) {
           out.reachedFront = true;
           out.wallsBeforeFront = f.wallsBeforeFront;
-          return out;
+          return finish();
         }
       }
       if (end) {
         out.end = end.kind;
         out.reachedFront = f.reachedFront;
         out.wallsBeforeFront = f.wallsBeforeFront;
-        return out;
+        return finish();
       }
     }
     if (obstacle && b.p.y < PLAYER_H && Math.hypot(b.p.x - obstacle.x, b.p.z - obstacle.z) < (obstacle.r ?? BODY_HIT_R) + BALL_R) {
@@ -221,13 +236,14 @@ export function trace(
       out.obstacle = { beforeFront: !f.reachedFront, wallsBefore: f.wallsBeforeFront };
       out.reachedFront = f.reachedFront;
       out.wallsBeforeFront = f.wallsBeforeFront;
-      return out;
+      return finish();
     }
-    out.samples.push({ t: t + dt, p: clone(b.p), v: clone(b.v), hittable: f.reachedFront && f.bounces <= 1, bounces: f.bounces });
+    if (path) append(b.p);
+    else if (record) out.samples.push({ t: t + dt, p: clone(b.p), v: clone(b.v), hittable: f.reachedFront && f.bounces <= 1, bounces: f.bounces });
   }
   out.reachedFront = f.reachedFront;
   out.wallsBeforeFront = f.wallsBeforeFront;
-  return out;
+  return finish();
 }
 
 /** A GOOD RETURN (Appendix 1): reaches the front wall legally and never goes out. */

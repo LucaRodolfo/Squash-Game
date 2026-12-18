@@ -306,7 +306,7 @@ export class AIController {
       inp.aimX = (b.p.x >= 0 ? 1 : -1) * 0.97;
       inp.aimY = 0.3;
       const drive = makeShot('drive', b.p, inp.aimX, inp.aimY, b.heat);
-      const tr = trace({ p: { ...b.p }, v: drive.v, heat: b.heat, resting: false }, newFlags(), 2, opp, 1 / 120, 'front');
+      const tr = trace({ p: { ...b.p }, v: drive.v, heat: b.heat, resting: false }, newFlags(), 2, opp, 1 / 120, 'front', false);
       if (tr.end === 'obstacle') inp.let = true;
       else inp.swing = 'drive';
       return;
@@ -372,7 +372,7 @@ export class AIController {
         const fn = options[k].make();
         const v = fn(p0, ball.heat);
         if (!v) continue;
-        const tr = trace({ p: { ...p0 }, v, heat: ball.heat, resting: false }, newFlags(), 2, { x: opp.x, z: opp.z, r: clearance }, 1 / 120, 'front');
+        const tr = trace({ p: { ...p0 }, v, heat: ball.heat, resting: false }, newFlags(), 2, { x: opp.x, z: opp.z, r: clearance }, 1 / 120, 'front', false);
         if (tr.end === 'obstacle') continue;
         return { type: options[k].type, fn };
       }
