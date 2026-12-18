@@ -29,7 +29,7 @@ export class InputManager {
   private raw: Gamepad | null = null;
 
   constructor(private on: InputEvents) {
-    window.addEventListener('keydown', (e) => { if (!e.repeat) { this.keys.add(e.code); this.useKeys(); } });
+    window.addEventListener('keydown', (e) => { if (e.target instanceof Element && e.target.closest('dialog')) return; if (!e.repeat) { this.keys.add(e.code); this.useKeys(); } });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     document.addEventListener('mousedown', () => this.useKeys());

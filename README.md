@@ -393,3 +393,25 @@ and shot shapes in `shotToTarget` (`src/sim/shots.ts`).
   back wall line 2130 mm, tin 480 mm, short line 4260 mm from the back wall, 1600 mm service
   boxes, 50 mm lines.
 
+## Feedback inbox
+
+Open [Cloudflare D1](https://dash.cloudflare.com/?to=/:account/workers/d1), select **bageled-feedback**, then **Console**.
+Run this query to see the 50 newest reports. Timestamps are UTC.
+
+```sql
+SELECT * FROM reports ORDER BY id DESC LIMIT 50;
+```
+
+To triage a report, replace 123 with its ID.
+
+```sql
+UPDATE reports SET status = 'Resolved' WHERE id = 123;
+```
+
+Reports may contain private contact details. Keep them out of public issues and commits.
+The standalone submission Worker accepts POST requests at `/reports`. It has no public read route.
+Players can review optional game details before sending. The Worker limits submissions to five per minute per IP.
+
+To redeploy the API from the repository root, run `node feedback/build.mjs`, then run
+`cf deploy --prebuilt --dry-run` and `cf deploy --prebuilt` from `.cloudflare/feedback`.
+The existing D1 table is defined in `feedback/schema.sql`. Static game deployments are separate.

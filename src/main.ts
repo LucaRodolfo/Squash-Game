@@ -1,3 +1,4 @@
+import { installFeedback } from './feedback';
 import { Sound } from './audio';
 import { BOAST_BUTTON, PAD_NAMES } from './gamepad';
 import { InputManager } from './input';
@@ -210,7 +211,13 @@ function syncFullscreen(): void {
 }
 document.addEventListener('fullscreenchange', syncFullscreen);
 
+const feedback = installFeedback(() => [
+  tutorial ? 'Tutorial: ' + tutorial.lesson.title : online ? 'Online' : sim ? 'AI: ' + settings.difficulty : 'Main menu',
+  input.usingPad ? input.padKind : 'Mouse and keyboard', settings.aimMode + ' aiming',
+].join(' · '));
+
 const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
+  feedback: feedback.open,
   tutorial: () => startMatch(new Tutorial()),
   start: () => startMatch(),
   resume: () => setPaused(false),
@@ -373,6 +380,10 @@ function handlePad(dt: number): void {
   padGuard = Math.max(0, padGuard - dt);
   const pad = input.pad;
   if (!pad.connected) return;
+  if (feedback.dialog.open) {
+    if (pad.pressed.has('b') || pad.pressed.has('menu')) feedback.dialog.close();
+    return;
+  }
   if (pad.active) unlockSound();
   if (ui.screen === 'title') {
     if (loaderDone && pad.pressed.size) {
@@ -447,6 +458,7 @@ function unlockSound(): void {
   }
 }
 window.addEventListener('keydown', (e) => {
+  if (feedback.dialog.open) return;
   if (ui.screen === 'title') {
     if (!loaderDone || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
@@ -507,7 +519,7 @@ document.addEventListener('mousemove', (e) => {
 });
 document.addEventListener('mousedown', (e) => {
   sound.unlock();
-  if ((e.button !== 0 && e.button !== 2) || !playable() || aim.holding) return;
+  if (feedback.dialog.open || (e.button !== 0 && e.button !== 2) || !playable() || aim.holding) return;
   if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
   if (document.pointerLockElement !== canvas) lockPointer();
   beginAim(settings.aimMode, e.button === 2 ? 'right' : 'left');
@@ -1102,6 +1114,7 @@ function frame(now: number, background = false): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   ui.tick(dt);
+  if (loaderDone && !document.hidden && !feedback.dialog.open) feedback.sample(now - prevFrame);
   if (loaderDone && !document.hidden) view.adapt((now - prevFrame) / 1000);
   prevFrame = now;
   if (!loaderDone && view.modelStatus !== 'loading' && logo.ready) {

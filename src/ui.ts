@@ -103,6 +103,7 @@ export function loadSettings(): Settings {
 }
 
 export interface UIHandlers {
+  feedback(): void;
   tutorial(): void;
   start(): void;
   resume(): void;
@@ -136,6 +137,13 @@ type ScreenName = typeof SCREENS[number];
 
 // Newest first. Keep past version labels intact when adding a release.
 const devLog = [
+  {
+    title: 'Version 0.1.2', date: '18 Dec 2026',
+    changes: [
+      ['Feedback', 'Report bugs, suggest features or share feedback from the main menu or pause menu. You can send a report without a name or email.'],
+      ['Game details', 'Review optional details like your controls, aiming mode and frame rate before including them in a report.'],
+    ],
+  },
   {
     title: 'Version 0.1.1', date: '18 Dec 2026',
     changes: [
@@ -183,6 +191,7 @@ const icons = {
   create: 'M10 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8M3 21v-2c0-5 13-5 13 0v2M20 8v6m-3-3h6',
   join: 'M12 4h8v16h-8M2 12h13m-5-5 5 5-5 5',
   guide: 'M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3zM12 6v15',
+  feedback: 'M3 4h18v13H9l-6 4zM7 9h10m-10 4h6',
   log: 'M3 12a9 9 0 1 0 2-6L3 8M3 3v5h5M12 7v5l4 2',
   settings: 'M3 6h5m4 0h9M3 12h12m4 0h2M3 18h4m4 0h10M8 4h4v4H8zM15 10h4v4h-4zM7 16h4v4H7z',
   full: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
@@ -273,6 +282,7 @@ export class UI {
   <div class="tools">
     <button data-go="settings">${icon('settings')}Settings</button>
     <button data-act="fullscreen">${icon('full')}Fullscreen</button>
+    <button data-act="feedback">${icon('feedback')}Feedback</button>
     <button data-act="quit">${icon('quit')}Quit</button>
   </div>
 </div></div>
@@ -456,6 +466,7 @@ export class UI {
     <button data-act="pause-settings">Settings</button>
     <button data-act="restart">Restart match</button>
     <button data-act="menu">Main menu</button>
+    <button data-act="feedback">Feedback</button>
   </div>
 </div></div>
 
@@ -505,6 +516,7 @@ export class UI {
       if (t.dataset.len) { this.settings.bestOf = Number(t.dataset.len) as 3 | 5; this.save(); this.syncSetup(); }
       switch (t.dataset.act) {
         case 'start': this.h.start(); break;
+        case 'feedback': this.h.feedback(); break;
         case 'tutorial': this.h.tutorial(); break;
         case 'resume': this.h.resume(); break;
         case 'restart': this.h.restart(); break;
