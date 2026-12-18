@@ -55,6 +55,7 @@ export function loadPlayerAsset(url = PLAYER_MODEL_URL, onProgress?: (fraction: 
             // keep only the base colour texture; every other PBR input is dropped with the old material
             const old = m.material as THREE.MeshStandardMaterial;
             if (!map && old.map) map = old.map;
+            if (m.isSkinnedMesh) closeGrip(m);
             m.geometry.computeBoundingBox();
             const bb = m.geometry.boundingBox as THREE.Box3;
             height = Math.max(height, bb.max.y - Math.min(0, bb.min.y));
@@ -67,6 +68,38 @@ export function loadPlayerAsset(url = PLAYER_MODEL_URL, onProgress?: (fraction: 
     xhr.send();
   });
 }
+
+// This export has a single rigid hand joint. Bend the fingers once in its bind
+// frame (centimetres), around the same +Z axis as the grip. Both kits share it.
+const gripX = -2.7, gripY = 9.5;
+function closeGrip(mesh: THREE.SkinnedMesh): void {
+  const index = mesh.skeleton.bones.findIndex(b => boneKey(b.name) === 'RightHand');
+  if (index < 0) return;
+  const toHand = mesh.skeleton.boneInverses[index].clone().multiply(mesh.bindMatrix);
+  const fromHand = toHand.clone().invert();
+  const { position, normal, skinIndex, skinWeight } = mesh.geometry.attributes;
+  const point = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    let weight = 0;
+    for (let j = 0; j < 4; j++) {
+      if (skinIndex.getComponent(i, j) === index) weight += skinWeight.getComponent(i, j);
+    }
+    if (weight < 0.5) continue;
+    point.fromBufferAttribute(position, i).applyMatrix4(toHand);
+    // Leave the thumb and heel of the palm in the original pose.
+    if (point.y <= gripY || point.x < -3.5) continue;
+    const angle = Math.min(3.45, (point.y - gripY) / 3.4);
+    const radius = Math.max(1.65, point.x - gripX);
+    point.x = gripX + radius * Math.cos(angle);
+    point.y = gripY + radius * Math.sin(angle);
+    point.applyMatrix4(fromHand);
+    position.setXYZ(i, point.x, point.y, point.z);
+    point.fromBufferAttribute(normal, i).transformDirection(toHand)
+      .applyAxisAngle(gripAxis, angle).transformDirection(fromHand);
+    normal.setXYZ(i, point.x, point.y, point.z);
+  }
+}
+const gripAxis = new THREE.Vector3(0, 0, 1);
 
 /** The racket arm's standing pose. Angles in degrees; directions are right / up / back as the player sees them. */
 export const POSE = {
@@ -144,7 +177,8 @@ export class ModelAvatar implements Actor {
   private readyK = 0;
   private cockK = 1;
   private overhead = false;
-  private racketAxis = new THREE.Vector3(0, 1, 0);
+  private lookYaw = 0;
+  private lookPitch = 0;
   private flashK = 0;
   private ankleRest: [THREE.Vector3, THREE.Vector3] = [new THREE.Vector3(), new THREE.Vector3()];
   private footRest: [THREE.Quaternion, THREE.Quaternion] = [new THREE.Quaternion(), new THREE.Quaternion()];
@@ -191,12 +225,9 @@ export class ModelAvatar implements Actor {
       hand.updateWorldMatrix(true, false);
       hand.matrixWorld.decompose(v1, q1, sc);
       racket.scale.setScalar(1 / (sc.x / inner.scale.x)); // undo the armature's centimetre scale
-      racket.rotation.set(Math.PI, 0, 90 * D); // -y of the racket onto +y of the hand bone; face turned to the swing
-      racket.position.set(0, 0.07 / (sc.x / inner.scale.x), 0.025 / (sc.x / inner.scale.x));
+      racket.rotation.set(-Math.PI / 2, -Math.PI / 2, 0);
+      racket.position.set(gripX, gripY, 0);
       hand.add(racket);
-      // which way the racket runs, as the hand bone sees it: from the grip to the middle of the head
-      racket.updateMatrix();
-      this.racketAxis.set(0, -0.47, 0).applyMatrix4(racket.matrix).sub(racket.position).normalize();
     }
 
     // remember where the feet stand at rest, to plant them when crouching and lunging
@@ -278,16 +309,6 @@ export class ModelAvatar implements Actor {
     this.turn(bone, q1);
   }
 
-  /** Turn a bone so that one of its own axes points along a world direction (the wrist: +y runs up the racket). */
-  private aimAxis(bone: THREE.Bone | null, axis: THREE.Vector3, dir: THREE.Vector3, w: number): void {
-    if (!bone || w <= 0.001) return;
-    bone.matrixWorld.decompose(v1, q1, sc);
-    v2.copy(axis).applyQuaternion(q1).normalize();
-    q1.setFromUnitVectors(v2, v3.copy(dir).normalize());
-    if (w < 1) q1.copy(qI.identity().slerp(q1, w));
-    this.turn(bone, q1);
-  }
-
   /** Two-bone leg: put the ankle on a world point, knee bending towards `hint`. */
   private leg(side: 'Left' | 'Right', k: 0 | 1, ankle: THREE.Vector3, hint: THREE.Vector3, rootQ: THREE.Quaternion, w: number): void {
     const up = this.bone(side + 'UpLeg'), low = this.bone(side + 'Leg'), foot = this.bone(side + 'Foot');
@@ -353,7 +374,7 @@ export class ModelAvatar implements Actor {
     const rootQ = new THREE.Quaternion();
     this.root.matrixWorld.decompose(v1, rootQ, sc);
     const local = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z).applyQuaternion(rootQ);
-    const still = 1 - smooth(0.25, 0.95, speed);
+    const still = 1 - Math.min(1, this.wWalk + this.wRun);
 
     // ---- stance: ready crouch when still, deep lunge on a lunge
     const lunging = !!p.lunge || p.lungeBonus > 0.55;
@@ -418,7 +439,8 @@ export class ModelAvatar implements Actor {
       const hitU = (SWING_START + 0.03) / SWING_TOTAL;
       const lob = p.swingShot === 'lob';
       const drop = p.swingShot === 'drop';
-      const back = drop ? -35 : -80;
+      // Keep the right elbow in front of the chest on backhand preparation.
+      const back = this.swingSide < 0 ? 15 : drop ? -35 : -65;
       const through = drop ? 95 : 165;
       const contactRaise = lob ? 42 : 58;
       const endRaise = lob ? 150 : drop ? 70 : 105;
@@ -433,24 +455,32 @@ export class ModelAvatar implements Actor {
         const e = ease(clamp((u - hitU) / (1 - hitU), 0, 1));
         f = lerp(35, through, Math.min(1, e * 1.6));
         raise = lerp(contactRaise, endRaise, Math.min(1, e * 1.6)) * D;
-        elbow = lerp(12, 80, e) * D * 0.4;
+        elbow = lerp(12, 42, e) * D;
         cock = 0;
       }
-      sweep = (this.swingSide > 0 ? f : 180 - f) * D;
-      twist = ((f - 35) / 130) * 0.7 * this.swingSide;
+      if (this.swingSide > 0) {
+        sweep = Math.min(f, 118) * D;
+        twist = ((f - 35) / 130) * 0.7;
+      } else {
+        // Advance the hitting shoulder instead of pulling the elbow through the ribs.
+        sweep = (145 - 0.8 * f) * D;
+        twist = lerp(0.8, -0.32, f / 165);
+      }
     }
-    this.readyK += ((p.ready && !swinging ? 1 : 0) - this.readyK) * Math.min(1, dt * 14);
-    if (!swinging && this.readyK > 0.01) {
-      sweep = lerp(sweep, -70 * D, this.readyK);
-      raise = lerp(raise, 118 * D, this.readyK);
-      elbow = lerp(elbow, 95 * D, this.readyK);
-      twist = -0.45 * this.readyK;
+    this.readyK += ((p.ready && !swinging ? 1 : 0) - this.readyK) * (1 - Math.exp(-dt * 14));
+    const stroke = swinging ? smooth(0, 0.055, p.swingT) * (1 - smooth(0.25, SWING_TOTAL, p.swingT)) : 0;
+    sweep = lerp(lerp(POSE.readySweep, -65, this.readyK) * D, sweep, stroke);
+    raise = lerp(lerp(POSE.readyRaise, 118, this.readyK) * D, raise, stroke);
+    elbow = lerp(lerp(POSE.readyElbow, 95, this.readyK) * D, elbow, stroke);
+    twist = lerp(-0.45 * this.readyK, twist, stroke);
+    cock = lerp(1, cock, stroke);
+    for (const name of ['Spine', 'Spine1', 'Spine2']) {
+      const joint = this.bone(name);
+      if (joint && Math.abs(twist) > 0.001) this.turn(joint, q1.setFromAxisAngle(UP, twist / 3));
     }
-    const spine2 = this.bone('Spine2');
-    if (spine2 && Math.abs(twist) > 0.001) this.turn(spine2, q1.setFromAxisAngle(UP, twist));
 
     // the racket arm is always carried by the code; while running the clip keeps a share of it
-    const armW = Math.max(swinging ? 1 : 0, this.readyK, lerp(POSE.runArmShare, 1, still));
+    const armW = Math.max(stroke, this.readyK, lerp(POSE.runArmShare, 1, still));
     const U = new THREE.Vector3(Math.sin(raise) * Math.cos(sweep), -Math.cos(raise), -Math.sin(raise) * Math.sin(sweep));
     const ref = new THREE.Vector3(0, 0.55, -0.85);
     const perp = ref.addScaledVector(U, -U.dot(ref)).normalize();
@@ -459,25 +489,48 @@ export class ModelAvatar implements Actor {
     this.aim(this.bone('RightForeArm'), this.bone('RightHand'), F.applyQuaternion(rootQ), armW);
     // the wrist: cocked so the racket head stands up above the hand; it straightens through a swing
     this.cockK += (cock - this.cockK) * Math.min(1, dt * (swinging ? 40 : 10));
-    const c = this.readyK > 0.5 ? POSE.cockBack : POSE.cockReady;
-    this.aimAxis(this.bone('RightHand'), this.racketAxis, local(c[0], c[1], c[2]), this.cockK * armW * POSE.cock);
+    const hand = this.bone('RightHand');
+    if (hand) {
+      // Keep knuckles (+Y) following the forearm and the thumb (+Z) along the shaft.
+      const shaft = new THREE.Vector3(...POSE.cockReady).lerp(v1.set(...POSE.cockBack), this.readyK)
+        .applyQuaternion(rootQ).normalize();
+      const across = local(Math.sin(sweep), 0, Math.cos(sweep));
+      const lateral = v2.crossVectors(F, shaft).lerp(across, 1 - this.cockK);
+      // Orthogonalize after blending. A shaft parallel to the arm has no
+      // preferred roll, so use the swing plane as the reference there.
+      lateral.addScaledVector(F, -lateral.dot(F));
+      if (lateral.lengthSq() < 0.01) {
+        lateral.copy(across).addScaledVector(F, -across.dot(F));
+        if (lateral.lengthSq() < 0.01) lateral.crossVectors(F, UP);
+      }
+      lateral.normalize();
+      const palm = v3.crossVectors(lateral, F).normalize();
+      const angle = lerp(55 * D, Math.asin(clamp(F.dot(shaft), -0.86, 0.86)), this.cockK * POSE.cock);
+      palm.multiplyScalar(Math.cos(angle)).addScaledVector(F, Math.sin(angle)).normalize();
+      v4.crossVectors(palm, lateral).normalize();
+      hand.matrixWorld.decompose(v1, q1, sc);
+      const delta = qI.setFromRotationMatrix(new THREE.Matrix4().makeBasis(lateral, v4, palm)).multiply(q1.invert());
+      this.turn(hand, delta);
+    }
     // the free arm balances when standing; the clips swing it when moving
-    const freeW = Math.max(still, L) * 0.95;
-    this.aim(this.bone('LeftArm'), this.bone('LeftForeArm'), local(-0.42 - 0.3 * L, -0.86, -0.22 + 0.5 * L), freeW);
+    const freeW = Math.max(still, L, stroke) * 0.95;
+    this.aim(this.bone('LeftArm'), this.bone('LeftForeArm'), local(-0.42 - 0.3 * L - 0.42 * stroke, -0.86, -0.22 + 0.5 * L + twist), freeW);
     this.aim(this.bone('LeftForeArm'), this.bone('LeftHand'), local(-0.2 - 0.5 * L, -0.5, -0.84 + 0.6 * L), freeW);
 
     // ---- the head follows the ball
-    if (watchBall) {
-      const bx = ball.x - p.x, bz = ball.z - p.z;
-      if (Math.hypot(bx, bz) > 0.2) {
-        let look = Math.atan2(-bx, -bz) - this.yaw;
-        while (look > Math.PI) look -= 2 * Math.PI;
-        while (look < -Math.PI) look += 2 * Math.PI;
-        look = clamp(look, -1.1, 1.1);
-        const neck = this.bone('Neck'), head = this.bone('Head');
-        if (neck) this.turn(neck, q1.setFromAxisAngle(UP, look * 0.4));
-        if (head) this.turn(head, q1.setFromAxisAngle(UP, look * 0.6));
-      }
+    const bx = ball.x - p.x, bz = ball.z - p.z;
+    const dist = Math.hypot(bx, bz);
+    const look = Math.atan2(-bx, -bz) - this.yaw - twist;
+    const follow = 1 - Math.exp(-dt * 12);
+    const yaw = Math.atan2(Math.sin(look), Math.cos(look));
+    this.lookYaw = lerp(this.lookYaw, watchBall && dist > 0.2 ? clamp(yaw, -1, 1) : 0, follow);
+    const pitch = Math.atan2(ball.y - (1.55 - L * 0.3), dist);
+    this.lookPitch = lerp(this.lookPitch, watchBall ? clamp(pitch, -0.42, 0.55) : 0, follow);
+    for (const name of ['Neck', 'Head']) {
+      const joint = this.bone(name);
+      if (!joint) continue;
+      this.turn(joint, q1.setFromAxisAngle(UP, this.lookYaw * 0.5));
+      this.turn(joint, q1.setFromAxisAngle(local(1, 0, 0), this.lookPitch * 0.5));
     }
   }
 }

@@ -11,41 +11,41 @@ import * as THREE from 'three';
 export const CEL = {
   // --- stepped light bands, driven by dot(N, L) which runs from -1 (facing away) to 1 (facing the light)
   /** Above this the surface is fully lit. */
-  bandHigh: 0.42,
+  bandHigh: 0.52,
   /** Below this the surface is in full shadow. Between the two is the middle band. */
-  bandLow: -0.08,
+  bandLow: 0.02,
   /** How lit the middle band is: 0 = same as shadow, 1 = same as lit. Set to 0 or 1 for two bands. */
-  midLevel: 0.5,
+  midLevel: 0.39,
   /** Width of the blend between bands. Near 0 = razor edges. */
   bandSoftness: 0.012,
 
   // --- colour-tinted shadows
   /** The hue shadows drift towards. */
-  shadowTint: 0x1c2a78,
+  shadowTint: 0x493c98,
   /** 0 = no shadow at all, 1 = shadows fully taken over by the tint. */
-  shadowStrength: 0.6,
+  shadowStrength: 0.84,
   /** How much of the surface's own colour survives inside the tinted shadow. */
   shadowKeepsColor: 1.35,
 
   // --- hard Fresnel rim light
-  rimColor: 0xd8ecff,
+  rimColor: 0x94eaff,
   /** Higher = rim hugs the silhouette more tightly. */
   rimPower: 2.4,
   /** Fresnel value at which the rim switches on. Lower = wider rim. */
-  rimThreshold: 0.46,
+  rimThreshold: 0.34,
   rimSoftness: 0.02,
-  rimStrength: 0.85,
+  rimStrength: 0.58,
   /** How much rim remains on the shadowed side (the lit side always gets the full rim). */
-  rimOnShadowSide: 0.22,
+  rimOnShadowSide: 0.08,
 
   // --- overall
   /** Colour boost applied to the texture: 1 = as painted. */
-  saturation: 1.15,
-  brightness: 1.0,
+  saturation: 1.09,
+  brightness: 1.16,
   /** How white the hitter flashes for an instant on a clean hit (0 = off). */
   hitFlash: 0.25,
   /** Direction the key light comes FROM, in world space (x right, y up, z towards the camera). */
-  lightDir: [0.45, 0.8, 0.5] as [number, number, number],
+  lightDir: [0.68, 0.86, 0.36] as [number, number, number],
 };
 
 /** Court, lights and effects palette. */
@@ -112,6 +112,11 @@ uniform float uFlash;        // brief white flash on a clean hit
 varying vec3 vNormalV;
 varying vec3 vViewPos;
 varying vec2 vUv2;
+// Filter just the band boundaries, even when a whole limb spans only a few pixels.
+float band(float edge, float width, float x) {
+  float w = max(width, min(0.15, 0.5 * fwidth(x)));
+  return smoothstep(edge - w, edge + w, x);
+}
 void main() {
   vec3 albedo = texture2D(map, vUv2).rgb;
   // the opponent wears the same kit in red: swap red and blue wherever blue clearly dominates
@@ -124,22 +129,29 @@ void main() {
   vec3 N = normalize(vNormalV);
   if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(vViewPos);
-  float ndl = dot(N, normalize(uLightDirV));
+  vec3 L = normalize(uLightDirV);
+  float ndl = dot(N, L);
 
   // two thresholds make three flat bands: shadow, middle, lit
-  float upper = smoothstep(uBands.x - uBandSoft, uBands.x + uBandSoft, ndl);
-  float lower = smoothstep(uBands.y - uBandSoft, uBands.y + uBandSoft, ndl);
+  float upper = band(uBands.x, uBandSoft, ndl);
+  float lower = band(uBands.y, uBandSoft, ndl);
   float lit = mix(lower * uBands.z, 1.0, upper);
 
   // shadows slide towards a cool hue instead of going grey
-  vec3 shade = mix(albedo, albedo * uShadowTint * uShadowKeep * 2.0 + uShadowTint * 0.16, uShadowStrength);
-  vec3 col = mix(shade, albedo, lit);
+  vec3 shade = mix(albedo, albedo * uShadowTint * uShadowKeep * 2.0 + uShadowTint * 0.10, uShadowStrength);
+  vec3 col = mix(shade, albedo * vec3(1.08, 1.0, 0.94), lit);
+  // A small, flat patch of sky light across upward-facing shadow planes.
+  float up = dot(N, viewMatrix[1].xyz);
+  col += (1.0 - upper) * band(0.42, 0.025, up) * (albedo + 0.08) * vec3(0.08, 0.22, 0.32);
+  float glint = band(0.965, 0.008, dot(N, normalize(L + V)));
+  col += upper * glint * (0.13 * albedo + vec3(0.048, 0.039, 0.026));
 
   // hard rim along the silhouette, strongest where the light hits
   float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), uRim.x);
-  float rim = smoothstep(uRim.y - uRim.z, uRim.y + uRim.z, fres);
-  rim *= mix(uRimShadowSide, 1.0, lower);
-  col += uRimColor * rim * uRim.w;
+  float rim = band(uRim.y, uRim.z, fres);
+  float edgeLight = band(0.18, 0.04, 0.65 * up - 0.55 * ndl);
+  rim *= mix(uRimShadowSide, 1.0, edgeLight);
+  col += uRimColor * (0.35 + 0.65 * sqrt(albedo)) * rim * uRim.w;
   col = mix(col, vec3(1.0), uFlash);
 
   gl_FragColor = vec4(col, 1.0);
