@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DT } from '../src/sim/constants';
+import { COURT, DT } from '../src/sim/constants';
 import { newFlags, trace } from '../src/sim/rules';
 import { SERVE_AIM_Y, serveContact, serveIsGood, serveVelocity } from '../src/sim/shots';
 import { readSwipe, swipeError, swipeShot } from '../src/sim/swipe';
@@ -28,6 +28,24 @@ describe('swipe aiming', () => {
         const v = serveVelocity(shot, p, { x: 0, y: SERVE_AIM_Y, z: 0 }, 0.55, power, box);
         expect(serveIsGood(p, v, 0.55, box), shot).toBe(true);
       }
+    }
+  });
+
+  it('lifts low neutral swipes near the front while keeping length in all three lanes', () => {
+    for (const lane of [-1, 0, 1] as const) {
+      const heights = [0.65, 1.5, 3, 4.8, 6].map(z => {
+        const p = { x: lane * 2.3, y: 0.12, z };
+        const v = swipeShot('drive', lane, 0.5, p, 0.55, 30);
+        const tr = trace({ p, v, heat: 0.55, resting: false }, newFlags(), 4, null, DT, 'bounce');
+        expect(tr.firstBounce?.z).toBeGreaterThan(6.5);
+        expect(tr.firstBounce?.z).toBeLessThan(8);
+        return tr.frontPoint!.y;
+      });
+      expect(heights[0]).toBeGreaterThan(COURT.TIN + 0.25);
+      expect(heights[1]).toBeGreaterThan(heights[2]);
+      expect(heights[2]).toBeGreaterThan(heights[3]);
+      expect(heights[3]).toBeGreaterThan(1);
+      expect(heights[3]).toBeGreaterThan(heights[4]);
     }
   });
 

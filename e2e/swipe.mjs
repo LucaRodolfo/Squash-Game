@@ -9,6 +9,7 @@ const app = await electron.launch({
 });
 try {
   const page = await app.firstWindow();
+  page.on('pageerror', e => console.error(e.message));
   const state = () => page.evaluate(() => window.__squash.state());
   const ring = page.locator('#swipe-ring');
   await page.click('#scr-title button');
@@ -19,12 +20,11 @@ try {
     game.set('voice', false);
     game.set('volume', 0);
     game.set('autoMove', true);
-    for (let i = 0; i < 20; i++) {
-      game.start('easy', 3);
-      if (game.state().server === 0) break;
-    }
+    game.set('prediction', true);
+    game.start('easy', 3, 0);
   });
   assert.equal((await state()).server, 0);
+  await page.waitForFunction(() => window.__squash.state().time > 0.1, null, {timeout: 3000});
   await page.mouse.move(450, 310);
   await page.mouse.down();
   await page.waitForFunction(() => window.__squash.state().path > 10, null, {timeout: 3000});
@@ -47,6 +47,11 @@ try {
   // Serve input opens 0.4 seconds after setup.
   await page.waitForFunction(() => window.__squash.state().time > 0.55, null, {timeout: 3000});
   await page.screenshot({path: 'e2e/shots/precision-serve.png'});
+  await page.evaluate(() => window.__squash.set('prediction', false));
+  await page.waitForFunction(() => window.__squash.state().path === 0, null, {timeout: 2000});
+  assert.ok((await state()).aim.point);
+  await page.evaluate(() => window.__squash.set('prediction', true));
+  await page.waitForFunction(() => window.__squash.state().path > 10, null, {timeout: 2000});
   await page.mouse.up();
   await page.waitForFunction(() => window.__squash.state().phase === 'live', null, {timeout: 3000});
   await page.evaluate(() => {
@@ -78,15 +83,23 @@ try {
   assert.equal(await ring.isVisible(), false);
   await page.keyboard.press('Escape');
   await page.click('[data-act="pause-settings"]');
+  await page.uncheck('#set-prediction');
+  assert.equal((await state()).settings.prediction, false);
   await page.selectOption('#scr-settings .aim-mode', 'precision');
   assert.equal((await state()).settings.aimMode, 'precision');
   await page.click('[data-act="settings-back"]');
   await page.click('[data-act="resume"]');
+  await page.waitForFunction(() => {
+    const s = window.__squash.state();
+    return s.phase === 'live' && s.path === 0 && s.trail > 0;
+  }, null, {timeout: 2000});
+  await page.waitForTimeout(200);
+  await page.screenshot({path: 'e2e/shots/tracer-only.png'});
   await page.mouse.down();
   await page.mouse.move(480, 260);
   assert.ok((await state()).aim.point);
   assert.equal(await ring.isVisible(), false);
-  console.log('All swipe directions, live lob and precision aiming passed');
+  console.log('Swipe, precision, prediction toggle and tracer checks passed');
 } finally {
   await app.close();
 }

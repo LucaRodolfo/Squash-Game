@@ -69,12 +69,23 @@ try {
   check('fullscreen setting starts off', s.settings.fullscreen === false);
   check('every asset path is relative', await page.evaluate(() => [...document.querySelectorAll('script[src],link[href]')].every((e) => { const v = e.getAttribute('src') ?? e.getAttribute('href'); return v.startsWith('./') || v.startsWith('data:'); })));
   check('title comes before the menu', (await state()).screen === 'title');
+  check('title shows the current version', await page.textContent('#version') === 'Version: ' + JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version);
+  const checkVersion = async () => {
+    const label = await page.locator('#version').boundingBox();
+    const start = await page.locator('#scr-title button').boundingBox();
+    const gap = start.y - label.y - label.height;
+    check('version sits above start at ' + page.viewportSize().width, gap >= 0 && gap <= 18 &&
+      Math.abs(label.x + label.width / 2 - start.x - start.width / 2) < 2);
+  };
+  await checkVersion();
   await page.screenshot({ path: path.join(shots, 'title-900.png') });
   await page.setViewportSize({ width: 1440, height: 810 });
   await page.waitForTimeout(250);
+  await checkVersion();
   await page.screenshot({ path: path.join(shots, 'title-1440.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(250);
+  await checkVersion();
   await page.screenshot({ path: path.join(shots, 'title-390.png') });
   await page.setViewportSize({ width: 900, height: 600 });
   await page.keyboard.press('Enter');

@@ -192,6 +192,8 @@ export const T_RADIUS = 0.9;
 const LUNGE_COST = 0.06;
 
 export class Sim {
+  /** No opponent or interference calls in the solo tutorial drills. */
+  soloPractice = false;
   private footwork = [new Footwork(), new Footwork()];
   time = 0;
   phase: Phase = 'idle';
@@ -345,6 +347,12 @@ export class Sim {
 
   // ------------------------------------------------------------------ stepping
 
+  /** Solo footwork uses normal rally movement and endurance without a live ball. */
+  practiceMovement(input: Input): void {
+    this.time += DT;
+    this.movePlayers([input, emptyInput()], false);
+  }
+
   step(inputs: [Input, Input]): void {
     this.time += DT;
     switch (this.phase) {
@@ -452,6 +460,7 @@ export class Sim {
     for (const i of [0, 1] as Idx[]) {
       const pl = this.players[i];
       const inp = inputs[i];
+      if (this.soloPractice && i === 1) continue;
       const released = !inp.shuffle && pl.shuffling;
       pl.cut = Math.max(0, pl.cut - DT);
       pl.lungeCool = Math.max(0, pl.lungeCool - DT);
@@ -543,6 +552,7 @@ export class Sim {
     }
     if (this.phase === 'live') for (const i of [0, 1] as Idx[]) { const pl = this.players[i]; if (!this.puppet[i] && (pl.lunge || pl.lungeBonus > 0)) this.lungeSway(pl); }
     // the players are solid: push them apart if they overlap
+    if (this.soloPractice) return;
     const a = this.players[0];
     const b = this.players[1];
     const d = distXZ(a.x, a.z, b.x, b.z);
@@ -675,7 +685,7 @@ export class Sim {
       if (inp.swing && pl.swingT < 0) {
         const isStriker = i !== this.lastHitter && this.flags.reachedFront;
         // Rule 8.4 / 8.9.2: the referee stops play if the opponent is so close that a swing is unsafe.
-        if (isStriker && this.inReach(i) && this.playerGap() < 0.72) {
+        if (!this.soloPractice && isStriker && this.inReach(i) && this.playerGap() < 0.72) {
           if (this.follower) { this.wantLet = true; continue; }
           this.resolveLet(i, this.assessInterference(i), true);
           return;
@@ -733,7 +743,7 @@ export class Sim {
       this.ballTrail.push({ t: this.time, x: bp.x, y: bp.y, z: bp.z, ok: this.flags.reachedFront && this.flags.bounces <= 1 });
       while (this.ballTrail.length && this.time - this.ballTrail[0].t > 0.4) this.ballTrail.shift();
     }
-    if (this.follower) return;
+    if (this.follower || this.soloPractice) return;
 
     // Rule 9: ball hitting a player
     const b = this.ball.p;
@@ -804,8 +814,10 @@ export class Sim {
         ? shotToTarget(pl.swingShot, p, pl.swingTarget, this.ball.heat, pl.driveSpeed)
         : makeShot(pl.swingShot, p, pl.swingAimX, pl.swingAimY, this.ball.heat).v);
     }
-    // accuracy: the player's own error, worse from a poor position, better after a lunge
-    const sigma = pl.sigma * (1 + 3.2 * (1 - q) * (1 - q)) * (pl.lungeBonus > 0 ? 0.45 : 1)
+    // Check footwork at contact. An active dash is exempt even before the
+    // post-lunge bonus starts. Swipe timing stays independent of stance.
+    const stance = pl.lungeBonus > 0 ? 0.45 : (pl.shuffling || pl.lunge) ? 1 : 1.5;
+    const sigma = pl.sigma * stance * (1 + 3.2 * (1 - q) * (1 - q))
       + timing * (0.038 + 0.025 * (1 - q));
     pl.lungeBonus = 0;
     v = perturb(v, sigma, this.rng);

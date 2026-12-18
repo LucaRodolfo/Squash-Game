@@ -1,7 +1,9 @@
 import { PAD_NAMES, PadKind } from './gamepad';
+import { version } from '../package.json';
 import { DIFFICULTY, Difficulty } from './sim/ai';
 import { Sim } from './sim/sim';
 import type { Swipe } from './sim/swipe';
+import { lessons, Tutorial } from './sim/tutorial';
 
 type ScreenPoint = { x: number; y: number };
 
@@ -32,6 +34,7 @@ export interface Settings {
   volume: number;
   voice: boolean;
   landing: boolean;
+  prediction: boolean;
   shake: boolean;
   /** Controller vibration when the racket meets the ball. */
   rumble: boolean;
@@ -52,7 +55,7 @@ export interface Settings {
 export const defaultSettings: Settings = {
   aimMode: 'swipe',
   female: false,
-  volume: 0.8, voice: true, landing: true, shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
+  volume: 0.8, voice: true, landing: true, prediction: true, shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
   difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 }, name: '',
 };
 
@@ -97,6 +100,7 @@ export function loadSettings(): Settings {
 }
 
 export interface UIHandlers {
+  tutorial(): void;
   start(): void;
   resume(): void;
   restart(): void;
@@ -108,12 +112,14 @@ export interface UIHandlers {
   /** Online: open a room, join one by code, start the match (host), leave. */
   createRoom(): void;
   joinRoom(code: string): void;
+  roomPrediction(enabled: boolean): void;
   startOnline(): void;
   leaveRoom(): void;
 }
 
 /** What the room screen shows. */
 export interface RoomView {
+  prediction: boolean;
   code: string;
   link: string;
   host: boolean;
@@ -161,6 +167,19 @@ export class UI {
     root.innerHTML = `
 <div id="toast"></div>
 <div id="hud" class="hidden">
+  <section id="coach" class="hidden">
+    <div><span id="coach-step"></span><strong id="coach-title"></strong></div>
+    <p id="coach-tip"></p>
+    <dl id="coach-options">
+      <dt>Game speed <b id="coach-pace"></b></dt>
+      <dd>100% is real time. Lower it to give yourself more time to move and aim.</dd>
+      <dt>Ball prediction line <b id="coach-line"></b></dt>
+      <dd>See where the ball will go. Turn it off to keep just the tracer behind the ball. Online, the host sets the line for both players.</dd>
+      <dt>Bounce marker <b id="coach-bounce"></b></dt>
+      <dd>The yellow ring shows where the ball will bounce. You can keep it on even with the line off.</dd>
+    </dl>
+    <i id="coach-progress"></i>
+  </section>
   ${[0, 1].map(i => `<div class="player-tag" id="tag${i}">
     <span id="en${i}"></span><div class="track" id="et${i}"><i id="e${i}"></i></div>
   </div>`).join('')}
@@ -195,7 +214,10 @@ export class UI {
     </span>
     <span class="wordmark">Bageled</span>
   </h1>
-  <button class="primary" data-go="menu">Press any key to start</button>
+  <div class="title-start">
+    <small id="version">Version: ${version}</small>
+    <button class="primary" data-go="menu">Press any key to start</button>
+  </div>
 </div>
 
 <div class="screen hidden" id="scr-menu"><div class="panel">
@@ -203,6 +225,7 @@ export class UI {
   <h1 class="title">BAG<span>E</span>LED</h1>
   <div class="menu">
     <button class="primary" data-go="setup">${icon('play')}Play vs AI</button>
+    <button data-act="tutorial">${icon('guide')}Tutorial <small>Guided practice</small></button>
     <button data-act="create-room" class="online-only">${icon('create')}Create room <small>Online</small></button>
     <button data-go="join" class="online-only">${icon('join')}Join room <small>Online</small></button>
     <button data-go="howto">${icon('guide')}How to play</button>
@@ -253,7 +276,7 @@ export class UI {
   <h3>Moving</h3>
   <div class="grid">
     <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>Sprint. Sprinting drains your endurance bar, which is only refilled at the start of a game</span>
-    <span>hold <kbd>Shift</kbd></span><span>Shuffle: slower, costs no endurance. You turn to the front wall at once and your aimpoint lines up a rail: straight ahead of you, at the ball's height</span>
+    <span>hold <kbd>Shift</kbd></span><span>Shuffle to face the front wall, save stamina and line up a rail. Hold through contact for better accuracy. Lunge shots avoid the extra penalty.</span>
     <span>release <kbd>Shift</kbd></span><span>Shuffle in one direction, then release Shift and quickly change direction for a speed boost.</span>
     <span><kbd>Space</kbd></span><span>Lunge: if the ball is coming inside the faint outer ring, dash into the perfect hitting position. Let go of Space and you hit a rail, more accurately than usual, with no click needed. Press the left button during the lunge if you would rather aim the shot yourself</span>
     <span>Stand on the T</span><span>The only place endurance comes back, and only during a rally. A tired player runs slower</span>
@@ -284,8 +307,8 @@ export class UI {
   <ul class="rules">
     <li>The ball goes where the aimpoint is, plus an error set by your accuracy stat, how well placed you are, and how fast you are moving.</li>
     <li>Aim at a side wall to play a boast. Nothing stops you aiming at the tin or out of court.</li>
-    <li>When serving, a line shows the whole flight of the serve and the yellow ring where it will land. While you hold left click a marker runs back and forth along a bar: press <kbd>Space</kbd> while it is in the green and the serve becomes a power serve. You get one try per serve.</li>
-    <li>During a rally a faint blue line shows where the ball is going.</li>
+    <li>When serving, the yellow ring shows where the ball will land. Hold left click and press <kbd>Space</kbd> while the marker is in the green for a power serve. You get one try per serve.</li>
+    <li>Ball prediction line previews serves and rallies. Toggle it in Settings or let the host set it for both players in the lobby. The tracer behind the ball stays on.</li>
   </ul>
   <h3>The rules in brief</h3>
   <ul class="rules">
@@ -307,6 +330,7 @@ export class UI {
   <div class="setting"><span>Aim sensitivity</span><input type="range" id="set-sens" min="0.3" max="2.5" step="0.1"></div>
   <div class="setting"><span>Volume</span><input type="range" id="set-volume" min="0" max="1" step="0.05"></div>
   <div class="setting"><span>Spoken marker calls</span><input type="checkbox" id="set-voice"></div>
+  <label class="setting"><span>Ball prediction line<br><small id="prediction-note">Preview serves and rallies. The tracer stays on.</small></span><input type="checkbox" id="set-prediction"></label>
   <div class="setting"><span>Show where the ball will bounce</span><input type="checkbox" id="set-landing"></div>
   <div class="setting"><span>Camera shake on hard shots</span><input type="checkbox" id="set-shake"></div>
   <div class="setting"><span>Controller vibration</span><input type="checkbox" id="set-rumble"></div>
@@ -345,13 +369,17 @@ export class UI {
         <input type="range" id="ostat-legs" min="0" max="1" step="0.01">
       </div>
     </div>
-    <div id="room-hostonly">
+    <div>
+      <h3>Shared rules</h3>
+      <label class="setting"><span>Ball prediction line<br><small id="room-prediction-note"></small></span><input type="checkbox" id="room-prediction"></label>
+      <div id="room-hostonly">
       <h3>Match length</h3>
       <div class="row">
         <button class="card" data-len="3"><b>Best of 3</b><small>First to 2 games</small></button>
         <button class="card" data-len="5"><b>Best of 5</b><small>First to 3 games</small></button>
       </div>
       <small class="note">The host's game is the referee and sets the match length and game speed for both players.</small>
+      </div>
     </div>
   </div>
   <div class="row end"><button data-act="leave-room">Leave room</button><button class="primary" data-act="start-online" id="room-start">Start match</button></div>
@@ -420,6 +448,7 @@ export class UI {
       if (t.dataset.len) { this.settings.bestOf = Number(t.dataset.len) as 3 | 5; this.save(); this.syncSetup(); }
       switch (t.dataset.act) {
         case 'start': this.h.start(); break;
+        case 'tutorial': this.h.tutorial(); break;
         case 'resume': this.h.resume(); break;
         case 'restart': this.h.restart(); break;
         case 'menu': this.h.menu(); break;
@@ -451,7 +480,9 @@ export class UI {
       });
     }
 
-    const bind = (id: string, key: 'voice' | 'landing' | 'shake' | 'rumble' | 'autoMove' | 'fullscreen'): void => {
+    const roomPrediction = el<HTMLInputElement>('room-prediction');
+    roomPrediction.addEventListener('change', () => this.h.roomPrediction(roomPrediction.checked));
+    const bind = (id: string, key: 'voice' | 'landing' | 'prediction' | 'shake' | 'rumble' | 'autoMove' | 'fullscreen'): void => {
       const c = el<HTMLInputElement>(id);
       c.addEventListener('change', () => { this.settings[key] = c.checked; this.save(); });
     };
@@ -461,6 +492,7 @@ export class UI {
       c.addEventListener('change', () => { this.settings[key] = Number(c.value); this.save(); });
     };
     bind('set-voice', 'voice');
+    bind('set-prediction', 'prediction');
     bind('set-landing', 'landing');
     bind('set-shake', 'shake');
     bind('set-rumble', 'rumble');
@@ -492,6 +524,8 @@ export class UI {
     this.updateLegend(this.pad, this.padKind);
     el<HTMLInputElement>('set-voice').checked = s.voice;
     el<HTMLInputElement>('set-landing').checked = s.landing;
+    const prediction = el<HTMLInputElement>('set-prediction');
+    if (!prediction.disabled) prediction.checked = s.prediction;
     el<HTMLInputElement>('set-shake').checked = s.shake;
     el<HTMLInputElement>('set-rumble').checked = s.rumble;
     el<HTMLInputElement>('set-automove').checked = s.autoMove;
@@ -557,6 +591,56 @@ export class UI {
     el('legend').classList.toggle('hidden', serving);
   }
 
+  private lastCoach = '';
+
+  coach(t: Tutorial | null, s?: Sim): void {
+    const drill = !!t && !t.match;
+    if (drill && s) this.hint(t.settings
+      ? `<kbd>${this.pad ? PAD_NAMES[this.padKind].a : 'Enter'}</kbd> Start the Easy challenge`
+      : t.status(s));
+    const { pace, prediction, landing } = this.settings;
+    const key = t && s ? [t.index, t.passed, t.points, s.phase, s.toPlay, this.pad, this.padKind, pace, prediction, landing].join('/') : '';
+    if (key === this.lastCoach) return;
+    this.lastCoach = key;
+    el('hud').classList.toggle('drill', drill);
+    el('coach').classList.toggle('hidden', !t);
+    el('coach').classList.toggle('challenge', !!t?.match);
+    el('coach').classList.toggle('options', !!t?.settings);
+    el('coach').classList.toggle('success', drill && !!t?.passed);
+    const restart = this.root.querySelector<HTMLElement>('[data-act="restart"]')!;
+    const label = t ? 'Restart tutorial' : 'Restart match';
+    if (restart.textContent !== label) restart.textContent = label;
+    if (!t || !s) return;
+    const write = (id: string, text: string) => {
+      if (el(id).textContent !== text) el(id).textContent = text;
+    };
+    write('coach-step', t.match ? 'FINAL DRILL' : 'LESSON ' + (t.index + 1) + ' / ' + lessons.length);
+    write('coach-title', t.match ? 'Easy  ·  ' + t.points + ' / 3 points' : t.lesson.title);
+    if (t.settings) {
+      write('coach-pace', Math.round(pace * 100) + '%');
+      write('coach-line', prediction ? 'On' : 'Off');
+      write('coach-bounce', landing ? 'On' : 'Off');
+    }
+    let tip = t.lesson.tip;
+    if (t.match && s.phase === 'live') {
+      tip = s.toPlay === 0
+        ? 'Return before the second bounce. Press {let} to request a let if blocked.'
+        : 'Clear your opponent’s path and move back to the T. Each rally is worth one point.';
+    }
+    const n = PAD_NAMES[this.padKind];
+    const controls: Record<string, string> = this.pad ? {
+      pause: n.menu, move: 'the left stick', forward: 'Push forward', left: 'left', right: 'push right',
+      stepRight: 'the left stick', shuffle: n.lt, aim: n.rt, pointer: 'right stick',
+      swipe: 'push the right stick', action: n.a, drop: n.x, lob: n.b, let: n.y,
+    } : {
+      pause: 'Esc', move: 'WASD', forward: 'Hold W', left: 'A', right: 'press D', stepRight: 'D',
+      shuffle: 'Shift', aim: 'left click', pointer: 'mouse', swipe: 'swipe',
+      action: 'Space', drop: 'Q', lob: 'E', let: 'R',
+    };
+    write('coach-tip', tip.replace(/\{(\w+)\}/g, (_, key) => controls[key]));
+    el('coach-progress').style.width = 100 * (t.index + (t.match ? t.points / 3 : +t.passed)) / lessons.length + '%';
+  }
+
   /** Switch the on-screen prompts between keyboard/mouse and controller. */
   private updateLegend(pad: boolean, kind: PadKind): void {
     const swipe = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge &nbsp; <kbd>Hold left click</kbd> swipe, release to hit &nbsp; <kbd>← →</kbd> rail &nbsp; <kbd>↑</kbd> lob &nbsp; <kbd>↓</kbd> drop / smash &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
@@ -581,13 +665,21 @@ export class UI {
   }
 
   /** An online match is in progress: it cannot be paused or restarted from one side. */
-  setOnline(on: boolean): void {
+  setOnline(on: boolean, prediction = this.settings.prediction): void {
     this.root.classList.toggle('online', on);
+    const toggle = el<HTMLInputElement>('set-prediction');
+    toggle.disabled = on;
+    toggle.checked = prediction;
+    el('prediction-note').textContent = on ? 'Set by the host for both players in the lobby.' : 'Preview serves and rallies. The tracer stays on.';
     el('pause-title').textContent = on ? 'Menu' : 'Paused';
     el('pause-note').classList.toggle('hidden', !on);
   }
 
   room(v: RoomView): void {
+    const prediction = el<HTMLInputElement>('room-prediction');
+    prediction.disabled = !v.host;
+    prediction.checked = v.prediction;
+    el('room-prediction-note').textContent = v.host ? 'Applies to both players.' : 'Set by the host for both players.';
     el('room-code').textContent = v.code;
     el('room-status').textContent = v.status;
     el<HTMLInputElement>('room-link').value = v.link;
@@ -597,6 +689,10 @@ export class UI {
     start.classList.toggle('hidden', !v.host);
     start.disabled = !v.canStart;
     this.show('room');
+  }
+
+  syncRoomPrediction(enabled: boolean): void {
+    el<HTMLInputElement>('room-prediction').checked = enabled;
   }
 
   /** Show the join screen, optionally with a code already filled in and a message. */

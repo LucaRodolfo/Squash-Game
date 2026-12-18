@@ -89,6 +89,20 @@ desktop app has no server address, so it hides the online buttons unless built w
 `node e2e/online.mjs [lag ms] [seconds]` plays a match between two headless browser pages through
 the server and compares the two screens.
 
+## Tutorial
+
+Choose **Tutorial** on the main menu for 24 guided lessons. Sprint, shuffle, time a reversal and
+recover stamina on the T. Hold the racket ready to start each ball feed. Practice slows the ball
+near contact, checks your shot and repeats the drill if you miss. You’ll practise volleys,
+one-bounce returns, rails, drops, lobs, diagonal shots, overhead smashes, lunges, precision
+aiming, side-wall boasts and four serves.
+
+Before the final challenge, review your game speed, prediction line and bounce marker.
+Pause to change them in Settings, then resume and press Enter or the controller confirm button.
+The last lesson returns to your normal aiming settings. Win three points against Easy to finish.
+They can be earned across rallies and games. A let gives neither player a point. Pause to resume,
+restart the tutorial or return to the menu. Leaving the tutorial clears your progress.
+
 ## Controls
 
 | Input | Action |
@@ -179,8 +193,9 @@ along a bar with a small green section. Press `Space` while the marker is in the
 serve becomes a power serve: same aimpoint, up to 40% faster, as hard as it can go while still
 landing in. You get one press per serve; a miss is a normal serve.
 
-**Flight line.** While you aim a serve, a line shows its whole flight. During a rally a dark blue
-line shows where the ball in play is going, for both players' shots.
+**Ball prediction line.** Turn the predicted flight of serves and rally shots on or off in Settings.
+The host sets this for both players in the lobby. It stays fixed for the match and leaves each
+player's solo preference unchanged. The tracer behind the ball and the bounce marker are independent.
 
 **Stat sliders.** Before each match, set two trade-offs:
 
@@ -199,7 +214,11 @@ release `LT` or `L2` and turn the stick sharply. You can turn up to 180 ms after
 shuffle or up to 90 ms before it. Your player plants a foot and pushes off. The target
 speed rises by up to 22% and returns to normal over 0.2 seconds. Allow 0.65 seconds between boosts.
 
-**Shuffle.** Holding `Shift` turns your player to the front wall at once and lines the aimpoint
+**Shuffle.** Hold shuffle through racket contact to keep your usual accuracy. Without shuffle,
+stat-based shot error increases by 50% during rallies. Lunges and the follow-up shot during
+the lunge bonus avoid this penalty and still use your accuracy stat. Swipe timing still matters.
+
+Holding `Shift` turns your player to the front wall at once and lines the aimpoint
 up for a rail: straight ahead of you on the front wall, at the ball's height. If you
 leave the mouse alone, that height is settled when the racket meets the ball and kept inside the
 band that makes a length drive from that spot: not so low that the ball is drilled into the bottom
@@ -319,6 +338,7 @@ npm test         # unit and simulation tests
 npm run build
 npm run e2e      # plays a whole match through the real window
 node e2e/footwork.mjs   # keyboard direction changes on both rigs
+node e2e/tutorial.mjs   # play every tutorial drill and finish the Easy challenge
 node e2e/swipe.mjs      # mouse swipes, ball arrows, live lob and precision mode
 node e2e/controls.mjs    # real mouse and keys: stat sliders, aiming, drop, lob, serve, shuffle, lunge, let
 node e2e/fullscreen.mjs  # fullscreen by default, F toggles it, mouse capture (takes over the screen briefly)

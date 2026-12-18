@@ -59,9 +59,16 @@ export function swipeShot(type: ShotType, lane: Lane, playerX: number, p: V3, he
     }
     return strike();
   }
-  // Keep the strength cap. Recalculate the lane if a deep or stretched
-  // contact produces a shorter drive than planned.
-  const drive = () => driveToTarget(p, { x: tx, y: railAimHeight(p, tx, heat, speed, p.y), z: 0 }, heat, speed);
+  // Give low contacts extra tin clearance in the front half. Ease the
+  // minimum down towards the back, where the length solver sets the height.
+  const depthFraction = clamp(p.z / COURT.L, 0, 1);
+  const clearance = 0.72 - 0.57 * depthFraction ** 2;
+  // Very close to the wall a steep lift would pop up and fall short.
+  const minHeight = Math.min(COURT.TIN + clearance, Math.max(COURT.TIN + 0.30, p.y + p.z));
+  const drive = () => {
+    const y = railAimHeight(p, tx, heat, speed, Math.max(p.y, minHeight));
+    return driveToTarget(p, { x: tx, y, z: 0 }, heat, speed);
+  };
   const v = drive();
   const bounce = landing(p, v, heat);
   if (!bounce || Math.abs(bounce.x - x) < 0.14) return v;

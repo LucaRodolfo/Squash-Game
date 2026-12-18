@@ -1,3 +1,4 @@
+import { buildRacket } from './racket';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -13,6 +14,7 @@ export const PLAYER_HEIGHT = 1.8;
 
 /** Anything the view can draw as a player. */
 export interface Actor {
+  footAnchors?(): [THREE.Object3D | null, THREE.Object3D | null];
   readonly headAnchor?: THREE.Object3D;
   root: THREE.Object3D;
   update(dt: number, p: PlayerState, ball: V3, watchBall: boolean): void;
@@ -126,27 +128,6 @@ const smooth = (a: number, b: number, x: number): number => ease(clamp((x - a) /
 interface Track { bone: THREE.Bone; quat: THREE.Interpolant | null; pos: THREE.Interpolant | null }
 interface Clip { duration: number; tracks: Track[]; time: number }
 
-function buildRacket(grip: number): THREE.Group {
-  // built hanging down from the grip (along -y); the caller turns it to run along the hand
-  const racket = new THREE.Group();
-  const mFrame = new THREE.MeshBasicMaterial({ color: 0x11131c });
-  const mGrip = new THREE.MeshBasicMaterial({ color: grip });
-  const mString = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false });
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.2, 8), mGrip);
-  handle.position.y = -0.04;
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.2, 6), mFrame);
-  shaft.position.y = -0.23;
-  const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.011, 6, 24), mFrame);
-  hoop.scale.set(0.92, 1.55, 1);
-  hoop.position.y = -0.47;
-  hoop.castShadow = true;
-  const strings = new THREE.Mesh(new THREE.CircleGeometry(0.095, 20), mString);
-  strings.scale.set(0.92, 1.55, 1);
-  strings.position.y = -0.47;
-  racket.add(handle, shaft, hoop, strings);
-  return racket;
-}
-
 // scratch objects
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3(), v5 = new THREE.Vector3();
 const q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion();
@@ -195,7 +176,7 @@ export class ModelAvatar implements Actor {
   /** Names actually wired up, for reporting. */
   readonly hooked: { bones: string[]; clips: string[] };
 
-  constructor(asset: PlayerAsset, kitSwap: boolean, grip: number) {
+  constructor(asset: PlayerAsset, kitSwap: boolean) {
     // The second export numbers its spine from the shoulders down.
     if (asset.boneNames.includes('Spine02')) this.aliases = {
       Spine02: 'Spine', Spine01: 'Spine1', Spine: 'Spine2', neck: 'Neck',
@@ -235,7 +216,7 @@ export class ModelAvatar implements Actor {
     // racket in the right hand: grip in the palm, shaft running on along the hand
     const hand = this.bone('RightHand');
     if (hand) {
-      const racket = buildRacket(grip);
+      const racket = buildRacket();
       hand.updateWorldMatrix(true, false);
       hand.matrixWorld.decompose(v1, q1, sc);
       racket.scale.setScalar(1 / (sc.x / inner.scale.x)); // undo the armature's centimetre scale
@@ -259,6 +240,10 @@ export class ModelAvatar implements Actor {
   }
 
   get headAnchor(): THREE.Object3D | undefined { return this.bone('Head') ?? undefined; }
+
+  footAnchors(): [THREE.Bone | null, THREE.Bone | null] {
+    return [this.bone('LeftFoot'), this.bone('RightFoot')];
+  }
 
   private bone(key: string): THREE.Bone | null {
     return this.bones.get(key) ?? null;

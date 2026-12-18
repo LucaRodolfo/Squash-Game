@@ -87,6 +87,11 @@ body:has(#scr-title:not(.hidden)) #game { filter: drop-shadow(-.7vmin 1.2vmin 0 
 #scr-title button::before { content: '▶'; font: .65em system-ui; margin-right: 1em; vertical-align: .12em; }
 #scr-title button:is(:hover,:focus-visible) { transform: skew(-9deg) scale(1.05); }
 #scr-title button:active { transform: skew(-9deg) translateY(3px); }
+.title-start { display: grid; justify-items: center; gap: clamp(6px,1.4vh,16px); }
+#version {
+  font: italic 800 clamp(14px, 2.3vmin, 22px) Barlow,sans-serif; letter-spacing: .05em;
+  color: white; text-shadow: 0 2px 3px #071139;
+}
 
 /* Home */
 #scr-menu { background: none; backdrop-filter: none; justify-content: flex-start; padding-left: 8vw; overflow: auto; }
@@ -135,6 +140,8 @@ input[type=checkbox] { appearance: none; width: 46px; height: 23px; background: 
 input[type=checkbox]::after { content:''; display: block; width: 17px; height: 100%; background: white; transition: transform .15s; }
 input[type=checkbox]:checked { background: var(--gold); }
 input[type=checkbox]:checked::after { transform: translateX(23px); background: var(--ink); }
+input[type=checkbox]:disabled { cursor: default; opacity: .8; }
+#prediction-note, #room-prediction-note { color: #b2c6e8; font-weight: 500; }
 select, input[type=text] { background: var(--ink); color: white; border: 1px solid var(--line); padding: 8px 12px; font: inherit; }
 .duel { margin: 0 0 20px; padding: 15px; background: #040e3259; }
 .duel .ends { display: flex; justify-content: space-between; gap: 8px; }
@@ -160,6 +167,34 @@ input.name { width: 190px; }
 .copyrow button { font-size: 18px; }
 
 /* Broadcast score strip */
+#coach {
+  position: absolute; left: 50%; top: 2vh; transform: translateX(-50%);
+  width: min(620px, 92vw); padding: 10px 18px 13px; background: #07132df5;
+  border-left: 4px solid var(--cyan); box-shadow: 0 4px 16px #03071733;
+}
+#coach div { display: flex; align-items: center; gap: 14px; }
+#coach-step { color: var(--cyan); font: 800 12px Barlow,sans-serif; letter-spacing: .08em; }
+#coach-title { font: italic 800 clamp(19px,3vmin,28px)/1 var(--display); text-transform: uppercase; }
+#coach-tip { margin: 6px 0 0; font-size: clamp(14px,2vmin,18px); line-height: 1.23; }
+#coach-progress { position: absolute; bottom: 0; left: 0; height: 3px; background: var(--gold); transition: width .3s; }
+#coach.success { border-color: #45ff88; }
+#coach.options { top: 46%; transform: translate(-50%,-50%); padding: clamp(12px,3vmin,26px); }
+#coach:not(.options) #coach-options, #hud:has(#coach.options) .player-tag { display: none; }
+#coach-options { margin: 0; font-size: clamp(13px,2vmin,17px); }
+#coach-options dt { margin-top: 1.8vh; padding-top: 1vh; border-top: 1px solid #ffffff30; font-weight: 800; }
+#coach-options b { float: right; color: var(--gold); }
+#coach-options dd { margin: 4px 0 0; color: #c8ddff; line-height: 1.3; }
+#coach.challenge { left: 1vw; transform: none; width: min(21vw,250px); padding: 8px; }
+#coach.challenge div { display: grid; gap: 4px; }
+#coach.challenge #coach-title { font-size: clamp(16px,2.5vmin,23px); }
+#coach.challenge #coach-tip { font-size: 13px; }
+.drill :is(#board,#banner,#tag1,#speed,#legend) { display: none; }
+.drill #hint { margin-bottom: 2vh; border-bottom: 3px solid var(--cyan); font-weight: 700; }
+.drill:has(#coach.success) #hint { color: #45ff88; border-color: currentColor; }
+@media (max-width: 850px) {
+  #coach.challenge { top: 76px; width: auto; }
+  #coach.challenge :is(#coach-tip,#coach-step) { display: none; }
+}
 .setting:has(.aim-mode option[value="precision"]:checked) + .swipe-guide { display: none; }
 #swipe-ring {
   position: absolute; top: 0; left: 0; width: clamp(56px, 9vmin, 94px);

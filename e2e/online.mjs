@@ -54,6 +54,7 @@ try {
   const shown = await A.evaluate(() => ({ code: document.getElementById('room-code').textContent, link: document.getElementById('room-link').value, start: document.getElementById('room-start').disabled }));
   check('host gets a 4-letter code and an invite link', shown.code === code && shown.link === `${url}?room=${code}`, JSON.stringify(shown));
   check('host cannot start alone', shown.start === true);
+  await A.uncheck('#room-prediction');
   await A.screenshot({ path: path.join(shots, '80-online-room-host.png') });
 
   // a wrong code is refused, politely
@@ -69,6 +70,13 @@ try {
   await B.goto(`${url}?room=${code}&lag=${LAG}`, { waitUntil: 'domcontentloaded' });
   await B.waitForFunction(() => window.__squash && window.__squash.ready && window.__squash.online()?.role === 'guest' && window.__squash.state().screen === 'room', null, { timeout: 15000 });
   check('the invite link joins the room', true);
+  const waitPrediction = enabled => B.waitForFunction(value => document.querySelector('#room-prediction').checked === value, enabled, {timeout: 3000});
+  await waitPrediction(false);
+  check('guest sees the host preference and cannot override it', await B.isDisabled('#room-prediction'));
+  await A.check('#room-prediction');
+  await waitPrediction(true);
+  await A.uncheck('#room-prediction');
+  await waitPrediction(false);
   await B.click('#scr-room [data-character="female"]');
   check('the room code leaves the address bar', !/room=/.test(B.url()) && /lag=/.test(B.url()), B.url());
   await B.evaluate(() => { window.__squash.set('voice', false); window.__squash.set('volume', 0); });
@@ -96,6 +104,15 @@ try {
   check('both are playing, on opposite sides', a.mode === 'playing' && b.mode === 'playing' && a.online.me === 0 && b.online.me === 1 && a.screen === null && b.screen === null, `${a.mode}/${a.screen} ${b.mode}/${b.screen}`);
   await A.evaluate(() => window.__squash.setAutoplay(true));
   await B.evaluate(() => window.__squash.setAutoplay(true));
+  for (const client of [A, B]) {
+    await client.waitForFunction(() => {
+      const s = window.__squash.state();
+      return s.phase === 'live' && s.trail > 0;
+    }, null, {timeout: 10000});
+    const state = await st(client);
+    check('shared prediction is off while the ball tracer draws', state.path === 0 && state.trail > 0);
+    check('match setting is locked without changing solo preference', await client.isDisabled('#set-prediction') && !(await client.isChecked('#set-prediction')) && state.settings.prediction);
+  }
 
   // the host's window losing focus must not stop the match
   await A.waitForTimeout(3000);

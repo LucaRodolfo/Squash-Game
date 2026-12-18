@@ -1,3 +1,4 @@
+import { buildRacket } from './racket';
 import * as THREE from 'three';
 import { SWING_START, SWING_TOTAL } from '../sim/constants';
 import { V3, clamp } from '../sim/math';
@@ -48,9 +49,6 @@ export class Avatar {
     const mShorts = new THREE.MeshStandardMaterial({ color: shorts, roughness: 0.85 });
     const mSkin = new THREE.MeshStandardMaterial({ color: skin, roughness: 0.7 });
     const mShoe = new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.6 });
-    const mFrame = new THREE.MeshStandardMaterial({ color: 0x1c1c22, roughness: 0.4, metalness: 0.3 });
-    const mGrip = new THREE.MeshStandardMaterial({ color: shirt, roughness: 0.9 });
-    const mString = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, side: THREE.DoubleSide });
 
     this.root.add(this.body);
     this.body.position.y = 0.93;
@@ -111,23 +109,8 @@ export class Avatar {
     }
 
     // racket, held in the right hand, extending along the forearm
-    const racket = new THREE.Group();
+    const racket = buildRacket();
     racket.position.y = -0.27;
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.2, 8), mGrip);
-    handle.position.y = -0.06;
-    racket.add(handle);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.2, 6), mFrame);
-    shaft.position.y = -0.25;
-    racket.add(shaft);
-    const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.1, 0.009, 6, 24), mFrame);
-    hoop.scale.set(0.92, 1.55, 1);
-    hoop.position.y = -0.49;
-    hoop.castShadow = true;
-    racket.add(hoop);
-    const strings = new THREE.Mesh(new THREE.CircleGeometry(0.095, 20), mString);
-    strings.scale.set(0.92, 1.55, 1);
-    strings.position.y = -0.49;
-    racket.add(strings);
     racket.rotation.y = 90 * D;
     this.elbowR.add(racket);
   }

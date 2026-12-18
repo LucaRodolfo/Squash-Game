@@ -1,6 +1,6 @@
 {
   "name": "bageled",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "3D squash game: play the AI, or a friend online",
   "private": true,
   "type": "module",

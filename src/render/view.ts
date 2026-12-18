@@ -4,6 +4,7 @@ import { V3 } from '../sim/math';
 import { FOOT_R, feetOf, footInBox, footWhollyInBox } from '../sim/rules';
 import { Sim } from '../sim/sim';
 import { Avatar } from './avatar';
+import { BoostSparks } from './boostSparks';
 import { CEL, LOOK } from './cel';
 import { Actor, ModelAvatar, loadPlayerAsset } from './modelAvatar';
 
@@ -111,6 +112,7 @@ export class View {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   private avatars: [Actor, Actor];
+  private sparks = [new BoostSparks(), new BoostSparks()];
   private roster = new Map<boolean, [ModelAvatar, ModelAvatar, ModelAvatar]>();
   private picks = [false, false];
   private menuFemale = false;
@@ -218,6 +220,7 @@ export class View {
 
     this.avatars = [new Avatar(0x1f6fd6, 0x14203a), new Avatar(0xd63a2f, 0x2a1414, 0xc68e5e)];
     for (const a of this.avatars) { a.root.visible = false; this.scene.add(a.root); }
+    for (const burst of this.sparks) this.scene.add(burst.mesh);
     // swap in the real player model once it has loaded
     const progress = [0, 0];
     const load = async (female: boolean, url?: string) => {
@@ -225,8 +228,8 @@ export class View {
         progress[Number(female)] = f ?? 0;
         onLoad?.((progress[0] + progress[1]) / 2);
       });
-      this.roster.set(female, [new ModelAvatar(asset, false, 0x1f6fd6),
-        new ModelAvatar(asset, true, 0xd63a2f), new ModelAvatar(asset, false, 0xffde23)]);
+      this.roster.set(female, [new ModelAvatar(asset, false),
+        new ModelAvatar(asset, true), new ModelAvatar(asset, false)]);
       this.selectPlayers(!!this.picks[0], !!this.picks[1]);
       this.selectPortrait(this.menuFemale);
       return asset;
@@ -527,6 +530,7 @@ export class View {
 
   /** Number of points of predicted flight being drawn. */
   pathCount(): number { return this.pathN; }
+  trailCount(): number { return this.trail.geometry.drawRange.count; }
 
   /** Show the ball's predicted flight (null hides it). `strong` draws it bolder, for the serve preview. */
   setPath(points: V3[] | null, strong = false): void {
@@ -566,9 +570,10 @@ export class View {
     const b = sim.ball.p;
     const live = sim.phase === 'live' || sim.phase === 'dead' || sim.phase === 'preServe';
     for (const i of [0, 1] as const) {
-      this.avatars[i].root.visible = sim.phase !== 'idle';
+      this.avatars[i].root.visible = sim.phase !== 'idle' && !(sim.soloPractice && i === 1);
       this.avatars[i].update(dt, sim.players[i], b, sim.ballVisible);
       this.avatars[i].frame?.(this.camera, dt);
+      this.sparks[i].update(sim.players[i], this.avatars[i]);
     }
 
     this.ball.visible = live && (sim.ballVisible || sim.phase === 'preServe');

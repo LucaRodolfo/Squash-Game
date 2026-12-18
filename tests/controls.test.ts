@@ -319,6 +319,43 @@ describe('movement, endurance, shuffle and lunge', () => {
     expect(s.players[0].lunge).toBeNull();
     expect(s.players[0].endurance).toBe(1);
   });
+  it.each(['precision', 'swipe'])('uses shuffle at contact and keeps lunge accuracy for %s shots', mode => {
+    const yaw = (shuffle: boolean, lunge: 'none' | 'active' | 'bonus', sigma: number) => {
+      const s = liveSim({ sigmas: [sigma, 0] });
+      const p = s.players[0];
+      p.x = 0; p.z = 6.1;
+      s.ball.p = { x: 0.75, y: 0.8, z: 6 };
+      if (lunge === 'active') p.lunge = { x: 0, z: 5 };
+      if (lunge === 'bonus') p.lungeBonus = 1;
+      for (let k = 0; k < 80; k++) {
+        const a = idle();
+        // Switch stance during the wind-up to distinguish release from contact.
+        a[0].shuffle = k === 0 ? !shuffle : shuffle;
+        if (k === 0) {
+          a[0].swing = 'drive';
+          if (mode === 'swipe') a[0].swipe = 0;
+          else a[0].target = { x: 0, y: 1.3, z: 0 };
+        }
+        s.step(a);
+        const hit = s.drainEvents().find(e => e.type === 'hit');
+        if (hit) {
+          expect(!!p.lunge).toBe(lunge === 'active');
+          return Math.atan2(hit.v.x, -hit.v.z);
+        }
+      }
+      throw new Error('Expected a return');
+    };
+    // Identical seeds isolate the stat-based spread from timing and contact geometry.
+    const error = (shuffle: boolean, lunge: 'none' | 'active' | 'bonus') =>
+      Math.abs(yaw(shuffle, lunge, 0.03) - yaw(shuffle, lunge, 0));
+    const normal = error(true, 'none');
+    expect(normal).toBeGreaterThan(0);
+    expect(error(false, 'none')).toBeCloseTo(normal * 1.5, 8);
+    for (const lunge of ['active', 'bonus'] as const) {
+      expect(error(false, lunge)).toBeGreaterThan(0);
+      expect(error(false, lunge)).toBeCloseTo(error(true, lunge), 8);
+    }
+  });
   it('accuracy: a perfect-accuracy player hits the aimpoint; an inaccurate one scatters; a lunge tightens it', () => {
     const spread = (sigma: number, lunge: boolean): number => {
       let sum = 0;

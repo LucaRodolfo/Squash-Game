@@ -11,7 +11,8 @@ import { newFlags, trace } from './sim/rules';
 import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveContact, serveVelocity, yawTo } from './sim/shots';
 import { Net, SERVER_URL } from './net';
 import { Claim, HOST_EVENTS, Pose, Snapshot, applySnapshot, judgeClaim, poseOf, takeSnapshot } from './sim/online';
-import { Idx, Input, Sim, SimEvent, emptyInput } from './sim/sim';
+import { Idx, Input, Sim, SimEvent, T_SPOT, emptyInput } from './sim/sim';
+import { Tutorial } from './sim/tutorial';
 import { Lane, Swipe, rallySwipeType, readSwipe } from './sim/swipe';
 import { Settings, Stats2, UI, loadSettings, statEffects } from './ui';
 
@@ -65,6 +66,7 @@ const settings = loadSettings();
 if (!DESKTOP) settings.fullscreen = false;
 
 let sim: Sim | null = null;
+let tutorial: Tutorial | null = null;
 let online: OnlineState | null = null;
 let ai: AIController | null = null;
 let autoplay: AIController | null = null;
@@ -206,15 +208,21 @@ function syncFullscreen(): void {
 document.addEventListener('fullscreenchange', syncFullscreen);
 
 const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
+  tutorial: () => startMatch(new Tutorial()),
   start: () => startMatch(),
   resume: () => setPaused(false),
-  restart: () => startMatch(),
+  restart: () => startMatch(tutorial ? new Tutorial() : null),
   menu: () => toMenu(),
   quit: () => (window.desktop ? window.desktop.quit() : window.close()),
   skipInterval: () => { qSkip = true; },
   settingsChanged: applySettings,
   click: () => { sound.unlock(); sound.click(); },
   createRoom: () => { void createRoom(); },
+  roomPrediction: enabled => {
+    if (online?.role !== 'host' || sim) return;
+    online.prediction = enabled;
+    if (online.peer) online.net.send('prediction', enabled);
+  },
   joinRoom: (code) => { void joinRoom(code); },
   startOnline: () => startOnline(),
   leaveRoom: () => toMenu(),
@@ -273,12 +281,13 @@ function shotMode(): ShotType {
 }
 
 function beginAim(mouse = false): void {
-  if (!playable() || !sim) return;
+  if (!playable() || !sim || tutorial?.settings) return;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN;
   if (sim.phase !== 'live' && !serving) return;
   aim.holding = true;
   aim.dx = aim.dy = 0;
-  aim.swipe = !serving && mouse && settings.aimMode === 'swipe' ? readSwipe(0, 0) : null;
+  const swipe = tutorial && !tutorial.match ? tutorial.swipe : mouse && settings.aimMode === 'swipe';
+  aim.swipe = !serving && swipe ? readSwipe(0, 0) : null;
   if (lock.live) lock.aimed = true; // a click during a lunge takes over from the lock-on
   // Serve from either box with the crosshair at the centre of the front wall.
   const pl = sim.players[HUMAN];
@@ -370,6 +379,10 @@ function handlePad(dt: number): void {
   }
   if (mode !== 'playing') return;
 
+  if (tutorial?.settings) {
+    if (pad.pressed.has('a')) qSkip = true;
+    return;
+  }
   if (pad.pressed.has('rt')) beginAim();
   if (pad.released.has('rt')) releaseAim();
   if (pad.pressed.has('a')) lungePress();
@@ -378,6 +391,10 @@ function handlePad(dt: number): void {
   if (pad.pressed.has('lb') || pad.pressed.has('rb')) qBox = true;
   // right stick steers the aimpoint; it stays where it is left when the stick is let go
   if (aim.holding && (pad.rx !== 0 || pad.ry !== 0)) {
+    if (aim.swipe) {
+      aim.swipe = readSwipe(pad.rx * 80, pad.ry * 80);
+      return;
+    }
     aim.centred = false;
     const k = settings.sensitivity * dt;
     // gentle near the centre for fine placement, full speed at the rim
@@ -490,6 +507,7 @@ function humanInput(): Input {
  */
 interface OnlineState {
   net: Net;
+  prediction: boolean;
   role: 'host' | 'guest';
   /** Game speed for this match (the host's setting, used by both). */
   pace: number;
@@ -515,7 +533,7 @@ interface OnlineState {
   rtt: number;
   lastSend: number;
 }
-const pace = (): number => (online ? online.pace : settings.pace);
+const pace = (): number => tutorial && sim && !tutorial.match ? tutorial.pace(sim) : (online ? online.pace : settings.pace);
 const myName = (fallback: string): string => settings.name.trim() || fallback;
 const clean = (s: unknown, fallback: string): string => (typeof s === 'string' && s.trim() ? s.replace(/[<>&"']/g, '').trim().slice(0, 14) : fallback);
 const unit = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? clamp(n, 0, 1) : 0.5);
@@ -527,14 +545,14 @@ function newOnline(role: 'host' | 'guest'): OnlineState {
     down: () => { if (online && online.net === net) endOnline('Connection lost', 'The link to the multiplayer server dropped.'); },
     message: (type, data) => { if (online && online.net === net) { try { onNetMessage(type, data); } catch (e) { console.warn('bad network message', type, e); } } },
   });
-  return { net, role, pace: settings.pace, peer: null, peerPose: null, peerLet: false, peerBox: null, peerSkip: false, mySkip: false, out: [], ack: 0, echo: 0, echoAt: 0, claims: 0, accepted: 0, claimId: 0, pending: null, rtt: 0, lastSend: 0 };
+  return { net, role, prediction: settings.prediction, pace: settings.pace, peer: null, peerPose: null, peerLet: false, peerBox: null, peerSkip: false, mySkip: false, out: [], ack: 0, echo: 0, echoAt: 0, claims: 0, accepted: 0, claimId: 0, pending: null, rtt: 0, lastSend: 0 };
 }
 
 function showRoom(status: string): void {
   if (!online) return;
   const code = online.net.code;
   const link = code ? `${location.origin}${location.pathname}?room=${code}` : '';
-  ui.room({ code: code || '····', link, host: online.role === 'host', status, canStart: online.role === 'host' && !!online.peer });
+  ui.room({ code: code || '····', link, prediction: online.prediction, host: online.role === 'host', status, canStart: online.role === 'host' && !!online.peer });
 }
 
 async function createRoom(): Promise<void> {
@@ -573,6 +591,7 @@ async function joinRoom(raw: string): Promise<void> {
 }
 
 interface OnlineMatch {
+  prediction: boolean;
   female: [boolean, boolean];
   seed: number; bestOf: 3 | 5; pace: number; names: [string, string];
   speeds: [number, number]; sigmas: [number, number]; driveSpeeds: [number, number]; hitHeats: [number, number]; endurances: [number, number];
@@ -584,6 +603,7 @@ function startOnline(): void {
   if (!o || o.role !== 'host' || !o.peer) return;
   const a = statEffects(settings.stats), b = statEffects(o.peer.stats);
   const m: OnlineMatch = {
+    prediction: o.prediction,
     female: [settings.female, o.peer.female],
     seed: seedCounter++ * 7919, bestOf: settings.bestOf, pace: settings.pace,
     names: [myName('Host'), o.peer.name === myName('Host') ? o.peer.name + ' 2' : o.peer.name],
@@ -617,7 +637,8 @@ function beginOnline(m: OnlineMatch): void {
   assist = null;
   if (autoplay) autoplay = new AIController(HUMAN, DIFFICULTY.medium, seedCounter * 17);
   resetForMatch();
-  ui.setOnline(true);
+  o.prediction = m.prediction !== false;
+  ui.setOnline(true, o.prediction);
   mode = 'playing';
   ui.show(null);
   ui.hud(true);
@@ -635,7 +656,10 @@ function onNetMessage(type: string, data: unknown): void {
     if (type === 'hello') {
       const st = (d.stats ?? {}) as Record<string, unknown>;
       o.peer = { name: clean(d.name, 'Guest'), female: d.female === true, stats: { power: unit(st.power), legs: unit(st.legs) } };
-      if (!sim) showRoom(`${o.peer.name} is here. Start the match when you are both ready.`);
+      if (!sim) {
+        o.net.send('prediction', o.prediction);
+        showRoom(`${o.peer.name} is here. Start the match when you are both ready.`);
+      }
     } else if (type === 'p') {
       const pose = d.pose as Pose | undefined;
       if (!pose || ![pose.x, pose.z, pose.vx, pose.vz, pose.face, pose.swingT, pose.endurance].every((n) => typeof n === 'number' && Number.isFinite(n))) return;
@@ -655,7 +679,10 @@ function onNetMessage(type: string, data: unknown): void {
       if (d.skip) o.peerSkip = true;
     }
   } else {
-    if (type === 'start') beginOnline(data as OnlineMatch);
+    if (type === 'prediction' && !sim && typeof data === 'boolean') {
+      o.prediction = data;
+      ui.syncRoomPrediction(data);
+    } else if (type === 'start') beginOnline(data as OnlineMatch);
     else if (type === 's') onSnapshot(data as Snapshot);
   }
 }
@@ -767,10 +794,11 @@ function resetForMatch(): void {
   view.landingPoint = null;
 }
 
-function startMatch(): void {
+function startMatch(course: Tutorial | null = null, firstServer?: Idx): void {
+  tutorial = course;
   view.selectPlayers(settings.female, false);
   dropOnline();
-  const cfg = DIFFICULTY[settings.difficulty];
+  const cfg = DIFFICULTY[course ? 'easy' : settings.difficulty];
   const fx = statEffects(settings.stats);
   sim = new Sim({
     seed: seedCounter++ * 7919,
@@ -790,7 +818,9 @@ function startMatch(): void {
   ui.show(null);
   ui.hud(true);
   canvas.classList.add('playing');
-  sim.startMatch();
+  if (course) course.setup(sim);
+  else sim.startMatch(firstServer);
+  ui.coach(course, sim);
   ui.updateBoard(sim);
   lockPointer();
 }
@@ -814,6 +844,8 @@ function setPaused(p: boolean): void {
 }
 
 function toMenu(): void {
+  tutorial = null;
+  ui.coach(null);
   dropOnline();
   sim = null;
   mode = 'menu';
@@ -834,7 +866,7 @@ function refreshLanding(): void {
 }
 
 /** While aiming a serve, show its whole flight and where it would land. Returns true if it drew one. */
-function previewServe(): boolean {
+function previewServe(prediction: boolean): boolean {
   if (!sim) return false;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN && aim.holding;
   view.forceLanding = serving;
@@ -849,15 +881,22 @@ function previewServe(): boolean {
   const v = serveVelocity(shotMode(), p, a.p, sim.ball.heat, qte.result === 'hit', sim.serveBox);
   const tr = trace({ p, v, heat: sim.ball.heat, resting: false }, newFlags(true, sim.serveBox), 4, null, DT);
   view.landingPoint = tr.firstBounce;
-  view.setPath([p, ...tr.samples.map((s) => s.p)], true);
+  view.setPath(prediction ? [p, ...tr.samples.map((s) => s.p)] : null, true);
   return true;
 }
 
 /** The faint line showing where the ball in play is going. */
 function showFlight(): void {
   if (!sim) return;
-  if (previewServe()) return;
-  if (sim.phase !== 'live' || timeScale > 4) { view.setPath(null); return; }
+  const prediction = online?.prediction ?? settings.prediction;
+  if (previewServe(prediction)) return;
+  if (tutorial && !tutorial.match && !sim.ballVisible) {
+    view.setPath(null);
+    view.forceLanding = tutorial.lesson.id === 'recover';
+    view.landingPoint = view.forceLanding ? { ...T_SPOT, y: 0 } : null;
+    return;
+  }
+  if (!prediction || sim.phase !== 'live' || timeScale > 4) { view.setPath(null); return; }
   const tr = trace(sim.ball, sim.flags, 3, null, DT);
   view.setPath([sim.ball.p, ...tr.samples.map((s) => s.p)]);
 }
@@ -949,6 +988,10 @@ function handle(e: SimEvent): void {
 
 function hints(): void {
   if (!sim) return;
+  if (tutorial) {
+    ui.coach(tutorial, sim);
+    if (!tutorial.match) return;
+  }
   ui.servePrompts(sim.phase === 'preServe' && sim.server === HUMAN);
   if (aim.holding && aim.swipe) {
     const { shot, lane } = aim.swipe;
@@ -1050,7 +1093,7 @@ function frame(now: number, background = false): void {
         if (steps === 1) qSkip = false;
       } else {
         h = { ...base };
-        if (settings.autoMove && assist && !online && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
+        if (settings.autoMove && assist && !online && !tutorial && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
           const a = assist.think(sim);
           h.mx = a.mx;
           h.mz = a.mz;
@@ -1074,10 +1117,31 @@ function frame(now: number, background = false): void {
       const wasInterval = sim.phase === 'interval';
       const oldBox = sim.serveBox;
       rememberStep(sim);
+      const drill = tutorial && !tutorial.match ? tutorial : null;
+      if (drill) {
+        h.let = false;
+        for (const e of drill.step(sim, h)) {
+          if (e.type !== 'rallyEnd') handle(e);
+        }
+        if (drill.next) { startMatch(drill); break; }
+        continue;
+      }
       if (!online) sim.step([h, (ai as AIController).think(sim)]);
       else if (online.role === 'host') hostStep(sim, h);
       else guestStep(sim, h);
-      for (const e of sim.drainEvents()) { onlineEvent(e); handle(e); }
+      for (const e of sim.drainEvents()) {
+        if (e.type === 'rallyEnd') tutorial?.recordPoint(e.winner);
+        onlineEvent(e);
+        handle(e);
+      }
+      if (tutorial?.complete) {
+        toMenu();
+        sound.applause(3);
+        ui.notice('Tutorial complete', 'You earned three points against Easy. You’re ready for a match!');
+        requestAnimationFrame(t => frame(t));
+        return;
+      }
+      if (tutorial?.match && sim.phase === 'matchOver') { startMatch(tutorial); break; }
       if (!sim) break; // the match ended under us
       if (aim.holding && sim.phase === 'preServe' && sim.server === HUMAN && oldBox !== sim.serveBox) {
         const pl = sim.players[HUMAN];
@@ -1151,10 +1215,10 @@ try {
 // ------------------------------------------------------------------ hooks for automated tests
 window.__squash = {
   ready: true,
-  start: (difficulty?: 'easy' | 'medium' | 'hard', bestOf?: 3 | 5) => {
+  start: (difficulty?: 'easy' | 'medium' | 'hard', bestOf?: 3 | 5, firstServer?: Idx) => {
     if (difficulty) settings.difficulty = difficulty;
     if (bestOf) settings.bestOf = bestOf;
-    startMatch();
+    startMatch(null, firstServer);
   },
   setAutoplay: (on: boolean) => { autoplay = on ? new AIController(HUMAN, DIFFICULTY.medium, 4242) : null; },
   /** Online rooms, as the lobby buttons do. */
@@ -1203,8 +1267,9 @@ window.__squash = {
         driveSpeed: p.driveSpeed, ready: p.ready, swingT: p.swingT, lunging: !!p.lunge, lungeBonus: p.lungeBonus, shuffling: p.shuffling,
       })),
       lastDecision: sim.lastDecision, flags: sim.flags, lastHitter: sim.lastHitter, shots: sim.rallyShots,
-      qte: { ...qte }, lock: { ...lock }, path: view.pathCount(), model: view.modelStatus, modelInfo: view.modelInfo,
+      qte: { ...qte }, lock: { ...lock }, path: view.pathCount(), trail: view.trailCount(), model: view.modelStatus, modelInfo: view.modelInfo,
       aim: { holding: aim.holding, centred: aim.centred, yaw: aim.yaw, h: aim.h, point: a ? a.p : null, surface: a ? a.surface : null },
+      tutorial: tutorial && { lesson: tutorial.lesson.id, points: tutorial.points, feedback: tutorial.feedback },
       lastHumanShot, lastRumble, soundRunning: sound.running(), pauseReasons, pointerLocked: document.pointerLockElement === canvas, settings, padMode: input.usingPad, padType: input.padKind,
     };
   },
