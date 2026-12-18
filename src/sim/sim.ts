@@ -2,9 +2,10 @@
 // Deterministic and fixed-timestep; has no rendering or browser dependencies.
 import { BallState, Contact, newBall, stepBall } from './ball';
 import type { Pose } from './online';
+import { Lane, rallySwipeType, swipeError, swipeShot } from './swipe';
 import {
   BALL_R, BODY_HIT_R, Box, COURT, DT, LUNGE_DIST, LUNGE_SPEED, PLAYER_H, PLAYER_R, REACH, REACH_MAX_Y, REACH_MIN_Y, SHUFFLE_FACTOR,
-  SWING_END, SWING_START, SWING_TOTAL, boxSide,
+  CUT_DURATION, SWING_END, SWING_START, SWING_TOTAL, boxSide,
 } from './constants';
 import { RNG, V3, clamp, clone, distXZ, segDist } from './math';
 import {
@@ -19,6 +20,7 @@ export type Idx = 0 | 1;
 const other = (i: Idx): Idx => (i === 0 ? 1 : 0);
 
 export interface Input {
+  swipe?: Lane;
   mx: number; // -1 left .. +1 right
   mz: number; // -1 towards the front wall .. +1 towards the back wall
   swing: ShotType | null; // set on the step the swing starts
@@ -50,6 +52,8 @@ export interface Input {
 export const emptyInput = (): Input => ({ mx: 0, mz: 0, swing: null, aimX: 0, aimY: 0.3, shotVel: null, shotFn: null, let: false, box: null, skip: false, ready: false, target: null, shuffle: false, lunge: false, power: false });
 
 export interface PlayerState {
+  swingSwipe?: Lane;
+  cut: number; // seconds remaining in the timed shuffle push-off
   name: string;
   x: number;
   z: number;
@@ -131,6 +135,56 @@ export interface SimOptions {
 const T_SPOT = { x: 0, z: 5.9 };
 /** How quickly a player's velocity follows the controls (1/s). Higher is snappier. */
 export const AGILITY = 10;
+
+// Push off from a moving shuffle. Allow a short gap between releasing
+// shuffle and changing keys, or a reversal just before the release.
+class Footwork {
+  private x = 0;
+  private z = 0;
+  private moving = 0;
+  private turning = 0;
+  private release = 0;
+  private turn = 0;
+  private cooldown = 0;
+
+  reset(): void {
+    this.moving = this.turning = this.release = this.turn = 0;
+  }
+
+  step(p: PlayerState, x: number, z: number, released: boolean): boolean {
+    this.cooldown -= DT;
+    if (released && (this.moving > 0 || this.turn > 0)) {
+      this.release = 0.18;
+      this.moving = this.release;
+    } else if (!p.shuffling && this.release <= DT) {
+      this.reset();
+      return false;
+    } else {
+      this.release = p.shuffling ? 0 : this.release - DT;
+    }
+    this.turn -= DT;
+    this.moving -= DT;
+    const length = Math.hypot(x, z);
+    if (length < 0.52) return false;
+    x /= length;
+    z /= length;
+    // A stick sweep or overlapping keys can pass through several intermediate
+    // headings. Keep the original heading through a quick diagonal transition.
+    const dot = x * this.x + z * this.z;
+    if (this.moving > 0 && dot < 0.26) this.turn = 0.09;
+    this.turning += DT;
+    if (this.moving <= 0 || dot > 0.98 || dot < 0.26 || this.turning >= 0.09) {
+      this.x = x;
+      this.z = z;
+      this.turning = 0;
+    }
+    if (p.shuffling) this.moving = Math.hypot(p.vx, p.vz) > 1.25 ? 0.1 : 0;
+    if (this.cooldown > 0 || this.release <= 0 || this.turn <= 0) return false;
+    this.cooldown = 0.65;
+    this.reset();
+    return true;
+  }
+}
 /** Endurance per second of flat-out sprinting, and per second regained on the T in a rally. */
 export const ENDURANCE_DRAIN = 0.013;
 export const ENDURANCE_T_REGEN = 0.03;
@@ -138,6 +192,7 @@ export const T_RADIUS = 0.9;
 const LUNGE_COST = 0.06;
 
 export class Sim {
+  private footwork = [new Footwork(), new Footwork()];
   time = 0;
   phase: Phase = 'idle';
   rng: RNG;
@@ -216,7 +271,7 @@ export class Sim {
     const mk = (i: Idx): PlayerState => ({
       name: names[i], x: i === 0 ? 1.6 : -1.6, z: 7, vx: 0, vz: 0, swingT: -1, swingShot: 'drive', swingAimX: 0, swingAimY: 0.3,
       swingVel: null, swingFn: null, swingHit: false, aimX: 0, aimY: 0.3, speed: speeds[i], sigma: sigmas[i], lastHitTime: -10,
-      face: 0, endurance: (opts.endurances ?? [1, 1])[i], enduranceMax: (opts.endurances ?? [1, 1])[i], shuffling: false, ready: false, aimTarget: null, swingTarget: null, swingRail: false, lunge: null, lungeBonus: 0, lungeCool: 0,
+      face: 0, endurance: (opts.endurances ?? [1, 1])[i], enduranceMax: (opts.endurances ?? [1, 1])[i], shuffling: false, cut: 0, ready: false, aimTarget: null, swingTarget: null, swingRail: false, lunge: null, lungeBonus: 0, lungeCool: 0,
       driveSpeed: (opts.driveSpeeds ?? [29, 29])[i], hitHeat: (opts.hitHeats ?? [0.008, 0.008])[i],
     });
     this.players = [mk(0), mk(1)];
@@ -262,6 +317,8 @@ export class Sim {
   }
 
   placeForServe(): void {
+    this.footwork = [new Footwork(), new Footwork()];
+    for (const p of this.players) { p.cut = 0; p.shuffling = false; }
     const side = boxSide(this.serveBox);
     const s = this.players[this.server];
     const r = this.players[other(this.server)];
@@ -344,11 +401,10 @@ export class Sim {
     const pl = this.players[i];
     const p = serveContact(pl.x, pl.z, this.serveBox, inp.swing === 'lob');
     const type: ServeType = inp.swing === 'lob' ? 'lob' : inp.swing === 'drive' ? 'power' : 'standard';
-    let v = inp.shotVel
-      ? clone(inp.shotVel)
-      : inp.target
-        ? serveVelocity(inp.swing ?? 'drive', p, inp.target, this.ball.heat, inp.power, this.serveBox)
-        : makeServe(type, p, this.serveBox, inp.aimX, this.ball.heat);
+    let v: V3;
+    if (inp.shotVel) v = clone(inp.shotVel);
+    else if (inp.target) v = serveVelocity(inp.swing ?? 'drive', p, inp.target, this.ball.heat, inp.power, this.serveBox);
+    else v = makeServe(type, p, this.serveBox, inp.aimX, this.ball.heat);
     v = perturb(v, pl.sigma * 0.8, this.rng);
     this.launchServe(i, p, v);
   }
@@ -396,7 +452,8 @@ export class Sim {
     for (const i of [0, 1] as Idx[]) {
       const pl = this.players[i];
       const inp = inputs[i];
-      pl.shuffling = inp.shuffle;
+      const released = !inp.shuffle && pl.shuffling;
+      pl.cut = Math.max(0, pl.cut - DT);
       pl.lungeCool = Math.max(0, pl.lungeCool - DT);
       pl.lungeBonus = Math.max(0, pl.lungeBonus - DT);
       if (this.puppet[i]) {
@@ -409,7 +466,10 @@ export class Sim {
         }
         continue;
       }
+      pl.shuffling = inp.shuffle;
       if (pl.lunge) {
+        pl.cut = 0;
+        this.footwork[i].reset();
         // a lunge is a committed dash to the ideal hitting position
         const dx = pl.lunge.x - pl.x;
         const dz = pl.lunge.z - pl.z;
@@ -428,9 +488,14 @@ export class Sim {
         let mz = clamp(inp.mz, -1, 1);
         const m = Math.hypot(mx, mz);
         if (m > 1) { mx /= m; mz /= m; }
+        if (this.phase === 'live' && this.footwork[i].step(pl, mx, mz, released)) pl.cut = CUT_DURATION;
         let top = inp.shuffle ? pl.speed * SHUFFLE_FACTOR : this.topSpeed(i);
+        const burst = pl.cut / CUT_DURATION;
+        top *= 1 + 0.22 * burst;
         if (pl.swingT >= 0) top *= 0.85;
-        const blend = inp.shuffle ? blendShuffle : blendSprint;
+        const braking = m === 0 || mx * pl.vx + mz * pl.vz < 0;
+        const blend = burst > 0 ? 1 - Math.exp(-48 * DT) :
+          inp.shuffle ? blendShuffle : braking ? 1 - Math.exp(-18 * DT) : blendSprint;
         pl.vx += (mx * top - pl.vx) * blend;
         pl.vz += (mz * top - pl.vz) * blend;
       }
@@ -623,6 +688,7 @@ export class Sim {
         pl.swingFn = inp.shotFn;
         pl.swingTarget = inp.target ? clone(inp.target) : null;
         pl.swingRail = !!inp.rail;
+        pl.swingSwipe = inp.swipe;
         pl.swingHit = false;
         if (isStriker) {
           this.attempts[i]++;
@@ -727,14 +793,20 @@ export class Sim {
     if (pl.swingRail && pl.swingTarget && pl.swingShot === 'drive' && pl.swingTarget.z <= 0.1) {
       pl.swingTarget.y = railAimHeight(p, pl.swingTarget.x, this.ball.heat, pl.driveSpeed, p.y);
     }
-    let v =
-      (pl.swingFn ? pl.swingFn(p, this.ball.heat) : null) ??
-      pl.swingVel ??
-      (pl.swingTarget
+    let v: V3;
+    let timing = 0;
+    if (pl.swingSwipe !== undefined) {
+      pl.swingShot = rallySwipeType(pl.swingShot, p.y);
+      v = swipeShot(pl.swingShot, pl.swingSwipe, pl.x, p, this.ball.heat, pl.driveSpeed);
+      timing = swipeError(pl, p, this.ball.v);
+    } else {
+      v = pl.swingFn?.(p, this.ball.heat) ?? pl.swingVel ?? (pl.swingTarget
         ? shotToTarget(pl.swingShot, p, pl.swingTarget, this.ball.heat, pl.driveSpeed)
         : makeShot(pl.swingShot, p, pl.swingAimX, pl.swingAimY, this.ball.heat).v);
+    }
     // accuracy: the player's own error, worse from a poor position, better after a lunge
-    const sigma = pl.sigma * (1 + 3.2 * (1 - q) * (1 - q)) * (pl.lungeBonus > 0 ? 0.45 : 1);
+    const sigma = pl.sigma * (1 + 3.2 * (1 - q) * (1 - q)) * (pl.lungeBonus > 0 ? 0.45 : 1)
+      + timing * (0.038 + 0.025 * (1 - q));
     pl.lungeBonus = 0;
     v = perturb(v, sigma, this.rng);
     this.launchHit(i, v, pl.swingShot);
@@ -778,6 +850,7 @@ export class Sim {
     pl.vx = s.vx; pl.vz = s.vz; pl.face = s.face;
     pl.swingT = s.swingT; pl.swingShot = s.swingShot;
     pl.shuffling = s.shuffling; pl.ready = s.ready; pl.aimTarget = s.target;
+    pl.cut = Number.isFinite(s.cut) ? clamp(s.cut, 0, CUT_DURATION) : 0;
     pl.lunge = s.lunging ? (pl.lunge ?? { x: s.x, z: s.z }) : null;
     pl.lungeBonus = s.lungeBonus;
     pl.endurance = clamp(s.endurance, 0, pl.enduranceMax);

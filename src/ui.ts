@@ -1,6 +1,9 @@
 import { PAD_NAMES, PadKind } from './gamepad';
 import { DIFFICULTY, Difficulty } from './sim/ai';
 import { Sim } from './sim/sim';
+import type { Swipe } from './sim/swipe';
+
+type ScreenPoint = { x: number; y: number };
 
 /** Two trade-offs, each a slider from 0 to 1. */
 export interface Stats2 {
@@ -24,6 +27,8 @@ export function statEffects(s: Stats2): { driveSpeed: number; hitHeat: number; s
 export const ENDURANCE_FULL = 1.4;
 
 export interface Settings {
+  aimMode: 'swipe' | 'precision';
+  female: boolean;
   volume: number;
   voice: boolean;
   landing: boolean;
@@ -45,6 +50,8 @@ export interface Settings {
 }
 
 export const defaultSettings: Settings = {
+  aimMode: 'swipe',
+  female: false,
   volume: 0.8, voice: true, landing: true, shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
   difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 }, name: '',
 };
@@ -67,6 +74,7 @@ const howtoPad = (kind: PadKind): string => {
   <div class="grid">
     <span><kbd>Left stick</kbd></span><span>Sprint (push gently to run slower)</span>
     <span>hold <kbd>${n.lt}</kbd></span><span>Shuffle</span>
+    <span>release <kbd>${n.lt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
     <span><kbd>${n.a}</kbd></span><span>Lunge, let go to hit. On a serve: stop the timing bar</span>
     <span>hold <kbd>${n.rt}</kbd></span><span>Ready the racket; steer the aimpoint with the <kbd>Right stick</kbd>; release <kbd>${n.rt}</kbd> to swing</span>
     <span>hold <kbd>${n.x}</kbd> &nbsp; <kbd>${n.b}</kbd></span><span>Drop &nbsp;/&nbsp; lob, held as you release <kbd>${n.rt}</kbd></span>
@@ -114,13 +122,33 @@ export interface RoomView {
   canStart: boolean;
 }
 
-type ScreenName = 'menu' | 'setup' | 'howto' | 'settings' | 'pause' | 'interval' | 'over' | 'join' | 'room' | 'notice';
-const SCREENS: ScreenName[] = ['menu', 'setup', 'howto', 'settings', 'pause', 'interval', 'over', 'join', 'room', 'notice'];
+type ScreenName = 'title' | 'menu' | 'setup' | 'howto' | 'settings' | 'pause' | 'interval' | 'over' | 'join' | 'room' | 'notice';
+const SCREENS: ScreenName[] = ['title', 'menu', 'setup', 'howto', 'settings', 'pause', 'interval', 'over', 'join', 'room', 'notice'];
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+const aimingChoice = `<label class="setting">Rally aiming
+  <select class="aim-mode"><option value="swipe">Swipe aiming</option><option value="precision">Precision aiming</option></select>
+</label>`;
+const characterChoice = `<div class="row character" role="group" aria-label="Player gender">
+  <button class="card" data-character="male">Male</button>
+  <button class="card" data-character="female">Female</button>
+</div>`;
+
+const icons = {
+  play: 'M6 3l14 9-14 9z',
+  create: 'M10 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8M3 21v-2c0-5 13-5 13 0v2M20 8v6m-3-3h6',
+  join: 'M12 4h8v16h-8M2 12h13m-5-5 5 5-5 5',
+  guide: 'M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3zM12 6v15',
+  settings: 'M3 6h5m4 0h9M3 12h12m4 0h2M3 18h4m4 0h10M8 4h4v4H8zM15 10h4v4h-4zM7 16h4v4H7z',
+  full: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
+  quit: 'M12 2v10M6 6a9 9 0 1 0 12 0',
+};
+const icon = (name: keyof typeof icons) =>
+  `<svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+
 export class UI {
-  screen: ScreenName | null = 'menu';
+  screen: ScreenName | null = 'title';
   private bannerTimer = 0;
   private toastTimer = 0;
   private enduranceShown = ['', ''];
@@ -133,31 +161,56 @@ export class UI {
     root.innerHTML = `
 <div id="toast"></div>
 <div id="hud" class="hidden">
+  ${[0, 1].map(i => `<div class="player-tag" id="tag${i}">
+    <span id="en${i}"></span><div class="track" id="et${i}"><i id="e${i}"></i></div>
+  </div>`).join('')}
+  <svg id="swipe-ring" class="hidden" viewBox="0 0 100 100" aria-hidden="true">
+    <circle cx="50" cy="50" r="26" fill="none" stroke-width="3"/>
+    ${['up', 'up-right', 'right', 'down-right', 'down', 'down-left', 'left', 'up-left'].map((dir, i) =>
+      `<path data-direction="${dir}" transform="rotate(${45 * i} 50 50)" d="M39 21 50 2 61 21 50 17Z"/>`
+    ).join('')}
+  </svg>
   <div id="board">
     <div class="p p0"><span class="dot"></span><span class="name" id="n0"></span><span class="games" id="g0"></span><span class="pts" id="s0">0</span></div>
     <div class="p p1"><span class="dot"></span><span class="name" id="n1"></span><span class="games" id="g1"></span><span class="pts" id="s1">0</span></div>
     <div class="meta" id="meta"></div>
   </div>
-  <div id="speed" class="hidden">Last shot<br><b id="kmh">0</b> km/h</div>
+  <div id="speed" class="hidden"><span>Last shot</span><b id="kmh">0</b> km/h</div>
   <div id="banner" style="opacity:0"></div>
-  <div id="hint"></div>
-  <div id="qte" class="hidden"><span id="qte-label"></span><div class="qbar"><i id="qte-zone"></i><b id="qte-mark"></b></div></div>
-  <div id="stamina"><span>Endurance</span><div class="track" id="et0"><i id="e0"></i></div></div>
-  <div id="stamina-opp"><span id="en1">Opponent</span><div class="track" id="et1"><i id="e1"></i></div></div>
-  <div id="legend">${LEGEND_KEYS}</div>
+  <div class="prompts">
+    <div id="qte" class="hidden"><span id="qte-label"></span><div class="qbar"><i id="qte-zone"></i><b id="qte-mark"></b></div></div>
+    <div id="hint"></div>
+    <div id="legend">${LEGEND_KEYS}</div>
+  </div>
 </div>
 
-<div class="screen" id="scr-menu"><div class="panel">
+<div class="screen" id="scr-title">
+  <h1 aria-label="11-0 Bageled">
+    <span class="score-logo" aria-hidden="true">
+      <svg viewBox="0 0 310 214">
+        <path fill="currentColor" d="M10 41L60 4H112L69 210H4L33 73L0 95ZM135 41L185 4H237L194 210H129L158 73L125 95Z"/>
+        <path fill="var(--gold)" d="M230 88H310L300 133H220Z"/>
+      </svg>
+      <span id="bagel-zero"></span>
+    </span>
+    <span class="wordmark">Bageled</span>
+  </h1>
+  <button class="primary" data-go="menu">Press any key to start</button>
+</div>
+
+<div class="screen hidden" id="scr-menu"><div class="panel">
+  <div class="tag"><i aria-hidden="true"></i>Singles squash</div>
   <h1 class="title">BAG<span>E</span>LED</h1>
-  <p class="tag">Singles, played to the World Squash rules</p>
   <div class="menu">
-    <button class="primary" data-go="setup">Play vs AI</button>
-    <button data-act="create-room" class="online-only">Create room <small>play a friend online</small></button>
-    <button data-go="join" class="online-only">Join room <small>enter a friend's code</small></button>
-    <button data-go="howto">How to play</button>
-    <button data-go="settings">Settings</button>
-    <button data-act="fullscreen">Toggle fullscreen</button>
-    <button data-act="quit">Quit</button>
+    <button class="primary" data-go="setup">${icon('play')}Play vs AI</button>
+    <button data-act="create-room" class="online-only">${icon('create')}Create room <small>Online</small></button>
+    <button data-go="join" class="online-only">${icon('join')}Join room <small>Online</small></button>
+    <button data-go="howto">${icon('guide')}How to play</button>
+  </div>
+  <div class="tools">
+    <button data-go="settings">${icon('settings')}Settings</button>
+    <button data-act="fullscreen">${icon('full')}Fullscreen</button>
+    <button data-act="quit">${icon('quit')}Quit</button>
   </div>
 </div></div>
 
@@ -166,6 +219,7 @@ export class UI {
   <div class="cols">
     <div>
       <h3>Your player</h3>
+      ${characterChoice}
       <div class="duel">
         <div class="ends"><b>Accuracy</b><b>Strength</b></div>
         <input type="range" id="stat-power" min="0" max="1" step="0.01">
@@ -176,7 +230,7 @@ export class UI {
         <input type="range" id="stat-legs" min="0" max="1" step="0.01">
         <div class="ends"><small id="sv-e"></small><small id="sv-v"></small></div>
       </div>
-      <small class="note">Each slider is a trade: harder hitting costs accuracy (full accuracy never misses the aimpoint), and faster legs mean a smaller endurance bar.</small>
+      <small class="note">Harder hits cost accuracy. Faster legs reduce endurance. Even with full accuracy, timing matters when swiping.</small>
     </div>
     <div>
       <h3>Opponent</h3>
@@ -186,6 +240,8 @@ export class UI {
         <button class="card" data-len="3"><b>Best of 3</b><small>First to 2 games</small></button>
         <button class="card" data-len="5"><b>Best of 5</b><small>First to 3 games</small></button>
       </div>
+      ${aimingChoice}
+      <small class="note swipe-guide">Hold left click, swipe, then release. Left or right picks a rail. Swipe up to lob or down to drop. Down smashes overhead balls.</small>
     </div>
   </div>
   <div class="row end"><button data-go="menu">Back</button><button class="primary" data-act="start">Start match</button></div>
@@ -198,12 +254,17 @@ export class UI {
   <div class="grid">
     <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>Sprint. Sprinting drains your endurance bar, which is only refilled at the start of a game</span>
     <span>hold <kbd>Shift</kbd></span><span>Shuffle: slower, costs no endurance. You turn to the front wall at once and your aimpoint lines up a rail: straight ahead of you, at the ball's height</span>
+    <span>release <kbd>Shift</kbd></span><span>Shuffle in one direction, then release Shift and quickly change direction for a speed boost.</span>
     <span><kbd>Space</kbd></span><span>Lunge: if the ball is coming inside the faint outer ring, dash into the perfect hitting position. Let go of Space and you hit a rail, more accurately than usual, with no click needed. Press the left button during the lunge if you would rather aim the shot yourself</span>
     <span>Stand on the T</span><span>The only place endurance comes back, and only during a rally. A tired player runs slower</span>
   </div>
-  <h3>Hitting</h3>
+  <h3>Swipe aiming</h3>
+  <p>Hold <kbd>Left click</kbd> to ready the racket. Swipe left or right for a rail, up for a lob or down for a drop. If you make contact overhead, a down swipe becomes a <b>powered smash</b>. Swipe diagonally to pick a side or straight down to stay in your lane.</p>
+  <p>A green arrow shows your direction. No highlight means straight ahead. Release as the ring turns green, with the ball beside you and slightly ahead. Reaching, swinging early or letting it pass reduces accuracy.</p>
+  <h3>Precision aiming</h3>
+  <p>Every serve uses precision aiming. The target starts at the centre of the front wall. Aim above the service line and land in the opposite back quarter.</p>
   <div class="grid">
-    <span>hold <kbd>Left click</kbd></span><span>Ready the racket. The aimpoint appears where your player is facing</span>
+    <span>hold <kbd>Left click</kbd></span><span>Ready the racket. During rallies the aimpoint appears where your player is facing</span>
     <span>move <kbd>Mouse</kbd></span><span>While holding, steer the aimpoint: anywhere on any wall, including the tin and above the lines</span>
     <span>release</span><span>Swing. Release when the ring around you is green (ball in reach)</span>
     <span>hold <kbd>Q</kbd></span><span>Make it a drop: soft, to the same aimpoint</span>
@@ -239,6 +300,7 @@ export class UI {
 
 <div class="screen hidden" id="scr-settings"><div class="panel">
   <h2>Settings</h2>
+  ${aimingChoice}
   <div class="setting"><span>Fullscreen</span><input type="checkbox" id="set-fullscreen"></div>
   <div class="setting"><span>Game speed<br><small style="opacity:.6">Slower gives you more time to aim and move</small></span>
     <select id="set-pace"><option value="1">100% (real time)</option><option value="0.85">85%</option><option value="0.7">70%</option><option value="0.55">55%</option></select></div>
@@ -271,7 +333,9 @@ export class UI {
   <div class="cols">
     <div>
       <h3>Your player</h3>
+      ${characterChoice}
       <div class="setting"><span>Your name</span><input type="text" id="room-name" class="name" maxlength="14" autocomplete="off" spellcheck="false" placeholder="Player"></div>
+      ${aimingChoice}
       <div class="duel">
         <div class="ends"><b>Accuracy</b><b>Strength</b></div>
         <input type="range" id="ostat-power" min="0" max="1" step="0.01">
@@ -347,6 +411,11 @@ export class UI {
         if (go === 'settings') this.settingsReturn = 'menu';
         this.show(go);
       }
+      if (t.dataset.character) {
+        this.settings.female = t.dataset.character === 'female';
+        this.save();
+        this.syncSetup();
+      }
       if (t.dataset.diff) { this.settings.difficulty = t.dataset.diff as Difficulty; this.save(); this.syncSetup(); }
       if (t.dataset.len) { this.settings.bestOf = Number(t.dataset.len) as 3 | 5; this.save(); this.syncSetup(); }
       switch (t.dataset.act) {
@@ -400,6 +469,13 @@ export class UI {
     num('set-volume', 'volume');
     num('set-sens', 'sensitivity');
     num('set-pace', 'pace');
+    this.root.querySelectorAll<HTMLSelectElement>('.aim-mode').forEach(select => {
+      select.addEventListener('change', () => {
+        this.settings.aimMode = select.value === 'precision' ? 'precision' : 'swipe';
+        this.syncSettings();
+        this.save();
+      });
+    });
     this.syncSettings();
     this.syncSetup();
     this.initStats();
@@ -412,6 +488,8 @@ export class UI {
 
   syncSettings(): void {
     const s = this.settings;
+    this.root.querySelectorAll<HTMLSelectElement>('.aim-mode').forEach(select => { select.value = s.aimMode; });
+    this.updateLegend(this.pad, this.padKind);
     el<HTMLInputElement>('set-voice').checked = s.voice;
     el<HTMLInputElement>('set-landing').checked = s.landing;
     el<HTMLInputElement>('set-shake').checked = s.shake;
@@ -424,6 +502,11 @@ export class UI {
   }
 
   private syncSetup(): void {
+    this.root.querySelectorAll<HTMLElement>('[data-character]').forEach(b => {
+      const selected = (b.dataset.character === 'female') === this.settings.female;
+      b.classList.toggle('sel', selected);
+      b.setAttribute('aria-pressed', String(selected));
+    });
     this.root.querySelectorAll<HTMLElement>('[data-diff]').forEach((b) => b.classList.toggle('sel', b.dataset.diff === this.settings.difficulty));
     this.root.querySelectorAll<HTMLElement>('[data-len]').forEach((b) => b.classList.toggle('sel', Number(b.dataset.len) === this.settings.bestOf));
   }
@@ -470,10 +553,19 @@ export class UI {
     if (name === 'settings') this.syncSettings();
   }
 
+  servePrompts(serving: boolean): void {
+    el('legend').classList.toggle('hidden', serving);
+  }
+
   /** Switch the on-screen prompts between keyboard/mouse and controller. */
+  private updateLegend(pad: boolean, kind: PadKind): void {
+    const swipe = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge &nbsp; <kbd>Hold left click</kbd> swipe, release to hit &nbsp; <kbd>← →</kbd> rail &nbsp; <kbd>↑</kbd> lob &nbsp; <kbd>↓</kbd> drop / smash &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
+    el('legend').innerHTML = pad ? legendPad(kind) : this.settings.aimMode === 'swipe' ? swipe : LEGEND_KEYS;
+  }
+
   setDevice(pad: boolean, kind: PadKind = this.padKind): void {
     this.pad = pad;
-    el('legend').innerHTML = pad ? legendPad(kind) : LEGEND_KEYS;
+    this.updateLegend(pad, kind);
     el('skip-key').textContent = pad ? PAD_NAMES[kind].a : 'Enter';
     if (kind !== this.padKind) {
       this.padKind = kind;
@@ -482,9 +574,6 @@ export class UI {
   }
 
   // ------------------------------------------------------------------ online
-
-  /** Which player this screen belongs to: 0 offline and for the host, 1 for the guest. */
-  me: 0 | 1 = 0;
 
   /** Online play needs a server; without one the room buttons are not offered. */
   setOnlineAvailable(on: boolean): void {
@@ -538,20 +627,64 @@ export class UI {
 
   hud(on: boolean): void {
     el('hud').classList.toggle('hidden', !on);
+    if (on) el('speed').classList.add('hidden');
+  }
+
+  playerTags(a: ScreenPoint, b: ScreenPoint, ball: ScreenPoint | null): void {
+    const width = this.root.classList.contains('online') ? 104 : 86;
+    let x0 = (1 + a.x) * innerWidth / 2, x1 = (1 + b.x) * innerWidth / 2;
+    let y0 = (1 - a.y) * innerHeight / 2, y1 = (1 - b.y) * innerHeight / 2;
+    // Stack the labels when players line up along the camera axis.
+    if (Math.abs(x0 - x1) < width) {
+      // Ease the lower tag away from the other player's head.
+      const gap = Math.abs(x0 - x1);
+      const shift = Math.sign(x0 - x1) * Math.max(0, Math.min(20, gap, width / 2 + 14 - gap,
+        Math.abs(y0 - y1), 78 - Math.abs(y0 - y1)));
+      if (y0 > y1) x0 += shift;
+      else x1 -= shift;
+      if (y0 < y1) y0 = Math.min(y0, y1 - 27);
+      else y1 = Math.min(y1, y0 - 27);
+    }
+    const place = (tag: HTMLElement, x: number, y: number) => {
+      tag.style.transform = `translate3d(${x}px,${y}px,0) translate(-50%,-100%)`;
+      // Keep the ball visible even when it passes right through a name.
+      const overlaps = ball && Math.abs((1 + ball.x) * innerWidth / 2 - x) < width / 2 + 6
+        && Math.abs((1 - ball.y) * innerHeight / 2 - (y - 12)) < 20;
+      tag.style.opacity = overlaps ? '0.18' : '1';
+    };
+    place(el('tag0'), x0, y0);
+    place(el('tag1'), x1, y1);
+  }
+
+  swipeRing(swipe: Swipe | null, pos: ScreenPoint | null, ready: boolean): void {
+    const ring = el('swipe-ring');
+    ring.classList.toggle('hidden', !swipe || !pos);
+    if (!swipe || !pos) return;
+    ring.style.transform = `translate3d(${(1 + pos.x) * 50}vw,${(1 - pos.y) * 50}vh,0) translate(-50%,-50%)`;
+    ring.classList.toggle('ready', ready);
+    ring.dataset.lane = String(swipe.lane);
+    ring.dataset.shot = swipe.shot;
+    const vertical = swipe.shot === 'lob' ? 'up' : swipe.shot === 'drop' ? 'down' : '';
+    const horizontal = swipe.lane < 0 ? 'left' : swipe.lane > 0 ? 'right' : '';
+    const direction = [vertical, horizontal].filter(Boolean).join('-');
+    if (ring.dataset.direction !== direction) {
+      ring.dataset.direction = direction;
+      ring.querySelectorAll('path').forEach(path => path.classList.toggle('selected', path.dataset.direction === direction));
+    }
   }
 
   updateBoard(sim: Sim): void {
     for (const i of [0, 1] as const) {
       el('n' + i).textContent = sim.players[i].name;
+      el('en' + i).textContent = this.root.classList.contains('online') ? sim.players[i].name : 'P' + (i + 1);
       el('s' + i).textContent = String(sim.score[i]);
       el('g' + i).textContent = `${sim.games[i]} ${sim.games[i] === 1 ? 'game' : 'games'}`;
       this.root.querySelector('.p' + i)!.classList.toggle('serving', sim.server === i && sim.phase !== 'matchOver');
     }
-    el('en1').textContent = sim.players[this.me === 0 ? 1 : 0].name;
     this.enduranceShown = ['', ''];
     const hist = sim.gameHistory.map((g) => `${g[0]}–${g[1]}`).join('  ');
     const box = sim.serveBox === 'R' ? 'right' : 'left';
-    el('meta').textContent = `Best of ${sim.bestOf} · serving from the ${box} box${hist ? ' · ' + hist : ''}`;
+    el('meta').textContent = `Best of ${sim.bestOf} · ${box} box${hist ? ' · ' + hist : ''}`;
   }
 
   endurance(sim: Sim): void {
@@ -562,10 +695,8 @@ export class UI {
       const key = `${p.enduranceMax}|${Math.round((p.endurance / p.enduranceMax) * 500)}`;
       if (this.enduranceShown[i] === key) continue;
       this.enduranceShown[i] = key;
-      // bar 0 is always this player's own, bar 1 the opponent's
-      const slot = i === this.me ? 0 : 1;
-      el('et' + slot).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
-      const bar = el('e' + slot);
+      el('et' + i).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
+      const bar = el('e' + i);
       bar.style.width = `${(p.endurance / p.enduranceMax) * 100}%`;
       bar.className = p.endurance < 0.25 ? 'low' : '';
     }
@@ -637,7 +768,7 @@ export class UI {
     const w = sim.winner as 0 | 1;
     const st = sim.stats;
     el('over-title').textContent = w === human ? 'You win the match!' : `${sim.players[w].name} wins the match`;
-    el('over-sub').textContent = `${sim.games[0]}–${sim.games[1]} · ${sim.gameHistory.map((g) => `${g[0]}–${g[1]}`).join(', ')}`;
+    el('over-sub').textContent = sim.gameHistory.map((g) => `${g[0]}–${g[1]}`).join('   /   ');
     const row = (label: string, a: number | string, b: number | string): string => `<tr><td>${label}</td><td>${a}</td><td>${b}</td></tr>`;
     el('over-stats').innerHTML =
       `<tr><th></th><th>${sim.players[0].name}</th><th>${sim.players[1].name}</th></tr>` +

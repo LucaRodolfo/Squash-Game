@@ -97,8 +97,10 @@ the server and compares the two screens.
 | Hold `Shift` | Shuffle: half speed, uses no endurance, faces the front wall |
 | `Space` | While serving: stop the timing bar for a power serve. In a rally: press to lunge to the ball when it is just beyond reach, let go to hit it |
 | Hold left mouse button | Ready the racket and aim. Release to swing |
-| Hold `Q` while releasing | Drop shot (as a serve: short serve) |
-| Hold `E` while releasing | Lob (as a serve: lob serve) |
+| Swipe left / right | Left / right rail |
+| Swipe up / down | Lob / drop or overhead smash. Add sideways movement to select a side |
+| Hold `Q` while releasing in Precision aiming | Drop shot (short serve) |
+| Hold `E` while releasing in Precision aiming | Lob (lob serve) |
 | `R` | "Let, please": stop and ask the referee |
 | `Tab` | Switch service box, when you may choose |
 | `Enter` | Start the next game before the interval ends |
@@ -136,7 +138,22 @@ the top of the screen says when a controller connects or disconnects.
 The aim sensitivity setting also scales the right stick. Stick speed and deadzone are
 `STICK_YAW_PER_S` / `STICK_HEIGHT_PER_S` in `src/main.ts` and `STICK_DEADZONE` in `src/gamepad.ts`.
 
-**Aiming.** When you press the left button, the aimpoint starts on the wall your player is facing.
+**Swipe aiming** is the default for the mouse. Change it in match setup, the online room or
+Settings. Controllers keep their right-stick precision controls. Hold left click and move
+relative to where you pressed. One of eight arrows around the ball turns green to show your direction. No highlight means straight ahead.
+For example, up and right makes a right lob. Move back to the starting point for a straight
+drive. Without sideways movement the target lane follows your player until contact.
+
+**Overhead smash.** During a rally, swipe down and make contact above 1.9 m to smash the ball
+low against the front wall at 130% of your drive speed. Down-left and down-right aim the smash
+to either side. Timing, position and accuracy still matter. If the ball drops to 1.9 m or lower
+before contact, you play a drop instead.
+
+Release as the ring turns green. Contact beside you and a little ahead works best. Releasing
+early, letting the ball pass or stretching for it can spoil the shot. The game plans the bounce
+from the actual contact position and ball heat, then applies accuracy and timing error.
+
+**Precision aiming.** During a rally, the aimpoint starts on the wall your player is facing.
 Moving the mouse turns it left and right, all the way round the court (side walls and back wall
 included), and up and down from the floor to the ceiling, so the tin and the area above the out
 lines can be aimed at too. A straight line joins your player to the aimpoint. The ball is hit at
@@ -149,8 +166,10 @@ drops the nearer the front wall you stand and the higher you aim. Your strength 
 a low drive, or one from deep in the court, is still hit flat out. Drops, lobs and shots aimed at
 a side or back wall are not changed. The mouse is captured while a rally is on, so the cursor cannot leave the window.
 
-**Serve.** A normal serve is struck overhead (2.6 m) and travels downwards all the way: the aim starts
-just above the service line, and the ball is hit at up to 137 km/h to die around the back of the service
+**Serve.** Every serve uses precision aiming, starting at the centre of the front wall from either box.
+Hold left click to aim and release to serve. Hold `Q` for a short serve or `E` for a lob.
+Your selected aiming mode returns during the rally. A normal serve is struck overhead (2.6 m)
+and the ball is hit at up to 137 km/h to die around the back of the service
 box. Aim higher and it is hit more softly. A lob serve (`E`) is struck underarm and goes up. The computer
 serves the same way. The values are `SERVE_CONTACT_Y`, `SERVE_AIM_Y` and `SERVE_MAX_SPEED` in
 `src/sim/shots.ts`.
@@ -166,13 +185,19 @@ line shows where the ball in play is going, for both players' shots.
 **Stat sliders.** Before each match, set two trade-offs:
 
 - **Accuracy against strength:** harder hitting (drives of up to 83 to 137 km/h, and more warmth per hit)
-  costs accuracy. At full accuracy the shot goes exactly where you aim.
+  costs accuracy. Full accuracy removes stat-based error. Swipe timing still matters.
 - **Endurance against speed:** faster legs (4.0 to 6.4 m/s sprint) mean a smaller endurance bar.
 
-**Endurance.** The bar at the bottom of the screen lasts a whole game and is refilled only when
+**Endurance.** The bar under each player's label lasts a whole game and is refilled only when
 a new game starts. Sprinting drains it; nothing comes back between rallies. The only way to win
 some back is to stand or shuffle on the T during a rally. A tired player slows to about 62% of
 top speed. Opponents have endurance too.
+
+**Timed direction change.** During a rally, hold `Shift` and `A` to shuffle left.
+Release `Shift` and switch from `A` to `D` to sprint right with a boost. On a controller,
+release `LT` or `L2` and turn the stick sharply. You can turn up to 180 ms after releasing
+shuffle or up to 90 ms before it. Your player plants a foot and pushes off. The target
+speed rises by up to 22% and returns to normal over 0.2 seconds. Allow 0.65 seconds between boosts.
 
 **Shuffle.** Holding `Shift` turns your player to the front wall at once and lines the aimpoint
 up for a rail: straight ahead of you on the front wall, at the ball's height. If you
@@ -202,9 +227,13 @@ The yellow ring shows where the ball will bounce. The camera is fixed above and 
 Opponents: Riley (club beginner), Morgan (league player), Casey (tour professional).
 ## Look and player model
 
-The players are the rigged model `public/models/player_model_blue.glb` (a Mixamo skeleton with
-`Running` and `Walking` clips). It is scaled to 1.8 m, turned to face the game's forward, and
-drawn with a cel shader; the opponent is the same model with the blue kit recoloured red.
+Choose Male or Female in match setup or in an online room. The game remembers your choice.
+Both models use the same gameplay stats, reach and collision rules. Each uses its own
+walking and running clips. The second player wears a red kit.
+
+The renderer synchronizes stride phase across clips and adjusts the torso to acceleration.
+During shuffles it places the feet along the travel direction while the shoulders face
+the front wall. Lunges extend toward the hitting position.
 
 - **Animation:** Walking and Running are crossfaded by movement speed (played backwards when
   back-pedalling). The file has no idle or swing clips, so the ready stance, racket swing,
@@ -286,9 +315,11 @@ Rule numbers refer to the World Squash Singles Rules 2025.
 ## Tests
 
 ```
-npm test         # 123 unit and simulation tests, about 45 seconds
+npm test         # unit and simulation tests
 npm run build
 npm run e2e      # plays a whole match through the real window
+node e2e/footwork.mjs   # keyboard direction changes on both rigs
+node e2e/swipe.mjs      # mouse swipes, ball arrows, live lob and precision mode
 node e2e/controls.mjs    # real mouse and keys: stat sliders, aiming, drop, lob, serve, shuffle, lunge, let
 node e2e/fullscreen.mjs  # fullscreen by default, F toggles it, mouse capture (takes over the screen briefly)
 node e2e/look.mjs        # captures screenshots to e2e/shots
@@ -316,7 +347,7 @@ src/render/     Three.js court, players, ball, camera
   cel.ts        the cel shader and the CEL / LOOK style settings
   modelAvatar.ts  the rigged player model: loading, clip blending, procedural poses, racket
   avatar.ts     simple fallback figures
-public/models/  player_model_blue.glb
+public/models/  player_model_blue.glb and player_model_blue_female.glb
 src/audio.ts    synthesised sound and spoken calls
 src/ui.ts       menus and HUD
 src/main.ts     input and the game loop

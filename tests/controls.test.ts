@@ -191,6 +191,55 @@ const move = (s: Sim, seconds: number, set: (i: Input) => void) => {
 };
 
 describe('movement, endurance, shuffle and lunge', () => {
+  it.each([-0.12, -0.05, 0, 0.075, 0.16, 0.2])('pairs a reversal with shuffle release at offset %s', offset => {
+    const s = liveSim();
+    move(s, 0.3, i => { i.mx = -1; i.shuffle = true; });
+    move(s, Math.abs(offset), i => { i.mx = offset < 0 ? 1 : -1; i.shuffle = offset < 0; });
+    expect(s.players[0].cut).toBe(0);
+    move(s, DT, i => { i.mx = 1; });
+    expect(s.players[0].cut > 0).toBe(offset > -0.09 && offset < 0.18);
+  });
+
+  it('keeps the shuffle heading across a gap between movement keys', () => {
+    const s = liveSim();
+    move(s, 0.3, i => { i.mx = 1; i.shuffle = true; });
+    move(s, 0.14, () => {});
+    move(s, 0.08, i => { i.mx = -1; });
+    expect(s.players[0].cut).toBeGreaterThan(0);
+    expect(-s.players[0].vx).toBeGreaterThan(s.players[0].speed);
+  });
+
+  it('boosts a perpendicular push-off once, then expires and respects cooldown', () => {
+    const s = liveSim();
+    move(s, 0.3, i => { i.mx = 1; i.shuffle = true; });
+    move(s, 0.08, i => { i.mz = -1; });
+    expect(-s.players[0].vz).toBeGreaterThan(s.players[0].speed);
+    move(s, 0.17, i => { i.mz = -1; i.shuffle = true; });
+    expect(s.players[0].cut).toBe(0);
+    move(s, 0.04, i => { i.mx = 1; });
+    expect(s.players[0].cut).toBe(0);
+  });
+
+  it('does not boost a straight run or a turn from rest', () => {
+    const s = liveSim();
+    move(s, DT, i => { i.mx = 1; i.shuffle = true; });
+    move(s, DT, i => { i.mx = -1; });
+    expect(s.players[0].cut).toBe(0);
+    move(s, 0.15, i => { i.mx = -1; i.shuffle = true; });
+    move(s, 0.25, i => { i.mx = -1; });
+    move(s, DT, i => { i.mx = 1; });
+    expect(s.players[0].cut).toBe(0);
+  });
+
+  it('recognises a quick stick sweep through a diagonal without rewarding a gradual turn', () => {
+    for (const duration of [0.05, 0.2]) {
+      const s = liveSim();
+      move(s, 0.3, i => { i.mx = 1; i.shuffle = true; });
+      move(s, duration, i => { i.mx = 0.7; i.mz = -0.7; i.shuffle = true; });
+      move(s, DT, i => { i.mz = -1; });
+      expect(s.players[0].cut > 0).toBe(duration < 0.09);
+    }
+  });
   it('sprinting is the default and drains endurance; shuffling is slower and free', () => {
     const a = liveSim();
     move(a, 1.2, (i) => { i.mx = 1; });
@@ -243,6 +292,23 @@ describe('movement, endurance, shuffle and lunge', () => {
     expect(d).toBeLessThan(1.0);
     expect(s.players[0].lungeBonus).toBeGreaterThan(0);
     expect(s.inReach(0)).toBe(true);
+  });
+  it('only converts a down swipe to a smash when contact is overhead', () => {
+    for (const [y, vy, swipe, expected] of [
+      [2.2, 0, 0, 'smash'], [2.2, 0, -1, 'smash'], [2.2, 0, 1, 'smash'],
+      [2.2, 0, undefined, 'drop'], [2, -6, 0, 'drop'], [1.8, 6, 0, 'smash'],
+    ] as const) {
+      const s = liveSim();
+      s.ball.p = { x: 0.75, y, z: 6 };
+      s.ball.v = { x: 0, y: vy, z: 0 };
+      s.players[0].x = 0; s.players[0].z = 6.1;
+      const a = idle();
+      a[0].swing = 'drop';
+      a[0].swipe = swipe;
+      s.step(a);
+      for (let k = 0; k < 60 && !s.players[0].swingHit; k++) s.step(idle());
+      expect(s.drainEvents().find(e => e.type === 'hit')?.shot).toBe(expected);
+    }
   });
   it('a lunge does nothing when the ball is too far away', () => {
     const s = liveSim();

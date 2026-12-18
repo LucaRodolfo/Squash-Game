@@ -35,6 +35,8 @@ const axes = (a) => page.evaluate((v) => { window.__pad.axes = v; }, a);
 const focus = () => page.evaluate(() => { const e = document.querySelector('.padfocus'); return e ? e.textContent.trim() : null; });
 
 // ---- menus
+await page.waitForSelector('#loading', { state: 'detached' });
+check('game opens on title', (await state()).screen === 'title');
 await tap('down');
 let s = await state();
 check('first touch switches prompts to the controller', s.padMode === true);

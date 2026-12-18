@@ -16,6 +16,7 @@ export interface Pose {
   swingT: number;
   swingShot: ShotType;
   shuffling: boolean;
+  cut: number;
   ready: boolean;
   target: V3 | null;
   lunging: boolean;
@@ -30,7 +31,7 @@ export function poseOf(sim: Sim, i: Idx): Pose {
   return {
     x: r3(p.x), z: r3(p.z), vx: r3(p.vx), vz: r3(p.vz), face: r3(p.face), swingT: p.swingT < 0 ? -1 : r3(p.swingT), swingShot: p.swingShot,
     shuffling: p.shuffling, ready: p.ready, target: p.aimTarget ? { x: r3(p.aimTarget.x), y: r3(p.aimTarget.y), z: r3(p.aimTarget.z) } : null,
-    lunging: !!p.lunge, lungeBonus: r3(p.lungeBonus), endurance: r3(p.endurance),
+    lunging: !!p.lunge, lungeBonus: r3(p.lungeBonus), endurance: r3(p.endurance), cut: r3(p.cut),
   };
 }
 

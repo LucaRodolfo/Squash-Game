@@ -20,6 +20,7 @@ await page.waitForFunction(() => window.__squash && window.__squash.ready, null,
 await page.waitForTimeout(1200);
 const atStart = await isFull();
 if (!atStart) fail('game should start fullscreen');
+await page.click('#scr-title button');
 await page.click('text=Play vs AI');
 await page.click('text=Start match');
 await page.waitForTimeout(600);

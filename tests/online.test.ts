@@ -97,7 +97,8 @@ function playOnline(lagMs: number, seconds: number, seed = 5) {
 describe('online play: host and guest stay in step', () => {
   for (const lagMs of [0, 40, 100]) {
     it(`plays rallies with ${lagMs} ms each way and both sides agree on the score`, () => {
-      const r = playOnline(lagMs, 150);
+      // Give long AI rallies the same match time as the win-distribution check.
+      const r = playOnline(lagMs, 240);
       // real squash was played: points were scored and the guest's shots counted
       expect(r.host.stats.rallies).toBeGreaterThanOrEqual(2);
       expect(r.guestHits).toBeGreaterThan(8);

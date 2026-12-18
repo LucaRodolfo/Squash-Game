@@ -23,6 +23,7 @@ export class Avatar {
   private body = new THREE.Group();
   private torso = new THREE.Group();
   private head: THREE.Mesh;
+  get headAnchor(): THREE.Object3D { return this.head; }
   private hipL = new THREE.Group();
   private hipR = new THREE.Group();
   private kneeL = new THREE.Group();

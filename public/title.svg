@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
+ <defs>
+  <radialGradient id="sky" r=".74"><stop stop-color="#2678fa"/><stop offset=".6" stop-color="#1335aa"/><stop offset="1" stop-color="#090e36"/></radialGradient>
+  <pattern id="grain" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(34)"><circle cx="4" cy="4" r="2" fill="#060731"/></pattern>
+  <g id="slashes">
+   <path fill="#090e3d" d="M0 65L650 0 0 213ZM0 575L500 440 0 652ZM0 701L702 505 0 900Z"/>
+   <path fill="#1361ea" d="M0 58L446 0H722L0 121ZM0 670L596 490 0 713ZM0 810L477 609 151 826 0 900Z"/>
+   <path fill="#27dcff" d="M0 747L355 618 0 819ZM0 832L173 755 0 851ZM0 223L419 130 0 240Z"/>
+   <path fill="#ffee37" d="M0 861L289 698 0 883ZM0 557L121 511 0 541Z"/>
+   <path fill="#fff" d="M0 735L317 638 0 722ZM0 844L227 746 0 850Z"/>
+   <path fill="url(#grain)" opacity=".55" d="M0 0H544L0 288ZM0 393L500 354 0 640ZM0 814L311 738 0 900Z"/>
+  </g>
+ </defs>
+ <path fill="url(#sky)" d="M0 0H1600V900H0Z"/>
+ <path fill="#398aff" opacity=".24" d="M0 468L1600 82V154ZM0 532L1600 255V285ZM357 900L1062 0H1200ZM127 900L1037 0H980Z"/>
+ <use href="#slashes"/><use href="#slashes" transform="rotate(180 800 450)"/>
+</svg>

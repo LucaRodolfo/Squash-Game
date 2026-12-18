@@ -4,7 +4,7 @@ import { BALL_R, Box, COURT, DT, G, boxSide } from './constants';
 import { RNG, V3, clamp, clone } from './math';
 import { newFlags, trace } from './rules';
 
-export type ShotType = 'drive' | 'drop' | 'lob' | 'boast';
+export type ShotType = 'drive' | 'drop' | 'lob' | 'boast' | 'smash';
 export type Via = 'direct' | 'left' | 'right';
 
 /** Ballistic launch (no drag) from p to target at the given speed, low trajectory. */
@@ -143,8 +143,8 @@ export const SERVE_CONTACT_Y = 2.6;
 /** The hardest a normal serve is hit (a power serve adds to this). */
 export const SERVE_MAX_SPEED = 38;
 export const SERVE_LOB_CONTACT_Y = 1.2;
-/** The front-wall height a serve aim starts at: just above the service line. */
-export const SERVE_AIM_Y = 2.25;
+/** Midway between the floor and the front-wall out line. */
+export const SERVE_AIM_Y = COURT.FRONT_OUT / 2;
 
 /** Where the server's racket meets the ball. */
 export function serveContact(x: number, z: number, box: Box, lob: boolean): V3 {

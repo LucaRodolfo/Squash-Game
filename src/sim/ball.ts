@@ -30,7 +30,8 @@ const ZMAX = COURT.L - BALL_R;
 const YMIN = BALL_R;
 const YMAX = COURT.CEILING - BALL_R;
 
-function wallRestitution(heat: number, vn: number): number {
+export const WALL_TANGENT = 0.92;
+export function wallRestitution(heat: number, vn: number): number {
   return (0.5 + 0.12 * heat) * (1 - 0.003 * Math.min(vn, 45));
 }
 function floorRestitution(heat: number, vn: number): number {
@@ -105,14 +106,14 @@ export function stepBall(b: BallState, dt: number, contacts: Contact[] | null): 
     } else if (surf === 'left' || surf === 'right') {
       vn = Math.abs(v.x);
       v.x = -v.x * wallRestitution(b.heat, vn);
-      v.y *= 0.92;
-      v.z *= 0.92;
+      v.y *= WALL_TANGENT;
+      v.z *= WALL_TANGENT;
       p.x = surf === 'left' ? XMIN : XMAX;
     } else {
       vn = Math.abs(v.z);
       v.z = -v.z * wallRestitution(b.heat, vn);
-      v.x *= 0.92;
-      v.y *= 0.92;
+      v.x *= WALL_TANGENT;
+      v.y *= WALL_TANGENT;
       p.z = surf === 'front' ? ZMIN : ZMAX;
     }
     b.heat = Math.min(1, b.heat + 0.0004 * vn);

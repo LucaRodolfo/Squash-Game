@@ -111,6 +111,34 @@ export class View {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   private avatars: [Actor, Actor];
+  private roster = new Map<boolean, [ModelAvatar, ModelAvatar, ModelAvatar]>();
+  private picks = [false, false];
+  private menuFemale = false;
+
+  isFemale(i: number): boolean {
+    return this.avatars[i] === this.roster.get(true)?.[i];
+  }
+
+  selectPlayers(first: boolean, second: boolean): void {
+    this.picks = [first, second];
+    for (const i of [0, 1] as const) {
+      const next = (this.roster.get(this.picks[i]) ?? this.roster.get(false))?.[i];
+      if (!next || next === this.avatars[i]) continue;
+      next.root.visible = this.avatars[i].root.visible;
+      this.scene.remove(this.avatars[i].root);
+      this.scene.add(next.root);
+      this.avatars[i] = next;
+    }
+  }
+
+  selectPortrait(female: boolean): void {
+    this.menuFemale = female;
+    const next = (this.roster.get(female) ?? this.roster.get(false))?.[2];
+    if (!next || next === this.portrait) return;
+    if (this.portrait) this.studio.remove(this.portrait.root);
+    this.portrait = next;
+    this.studio.add(next.root);
+  }
   /** 'loading', 'ready', or 'failed: reason' (the simple built-in figures stay in use if it fails). */
   modelStatus = 'loading';
   modelInfo: { bones: string[]; clips: string[]; allBones: string[]; allClips: string[] } | null = null;
@@ -173,7 +201,7 @@ export class View {
   /** onLoad: progress of the player model download, 0..1, or null when its size is not known. */
   constructor(canvas: HTMLCanvasElement, onLoad?: (fraction: number | null) => void) {
     // high-performance: on a machine with two graphics chips, ask for the fast one
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
     // asking the driver whether every shader compiled stalls the frame
     this.renderer.debug.checkShaderErrors = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -191,15 +219,20 @@ export class View {
     this.avatars = [new Avatar(0x1f6fd6, 0x14203a), new Avatar(0xd63a2f, 0x2a1414, 0xc68e5e)];
     for (const a of this.avatars) { a.root.visible = false; this.scene.add(a.root); }
     // swap in the real player model once it has loaded
-    loadPlayerAsset(undefined, onLoad).then((asset) => {
-      const next: [Actor, Actor] = [new ModelAvatar(asset, false, 0x1f6fd6), new ModelAvatar(asset, true, 0xd63a2f)];
-      for (const i of [0, 1] as const) {
-        next[i].root.visible = this.avatars[i].root.visible;
-        this.scene.remove(this.avatars[i].root);
-        this.scene.add(next[i].root);
-      }
-      this.avatars = next;
-      const hooked = (next[0] as ModelAvatar).hooked;
+    const progress = [0, 0];
+    const load = async (female: boolean, url?: string) => {
+      const asset = await loadPlayerAsset(url, f => {
+        progress[Number(female)] = f ?? 0;
+        onLoad?.((progress[0] + progress[1]) / 2);
+      });
+      this.roster.set(female, [new ModelAvatar(asset, false, 0x1f6fd6),
+        new ModelAvatar(asset, true, 0xd63a2f), new ModelAvatar(asset, false, 0xffde23)]);
+      this.selectPlayers(!!this.picks[0], !!this.picks[1]);
+      this.selectPortrait(this.menuFemale);
+      return asset;
+    };
+    Promise.all([load(false), load(true, 'models/player_model_blue_female.glb')]).then(([asset]) => {
+      const hooked = this.roster.get(false)![0].hooked;
       this.modelInfo = { bones: hooked.bones, clips: hooked.clips, allBones: asset.boneNames, allClips: asset.clipNames };
       this.modelStatus = 'ready';
     }).catch((e: Error) => {
@@ -528,6 +561,7 @@ export class View {
   }
 
   update(sim: Sim, dt: number, human: number, aim: AimView | null, showAim: boolean): void {
+    this.inMenu = false;
     this.t += dt;
     const b = sim.ball.p;
     const live = sim.phase === 'live' || sim.phase === 'dead' || sim.phase === 'preServe';
@@ -685,12 +719,48 @@ export class View {
     }
   }
 
-  /** A slow orbit used behind the menus. */
+  // An independent pose keeps the menu from affecting either player's swing or IK.
+  private studio = new THREE.Scene();
+  private portrait?: ModelAvatar;
+  private inMenu = true;
+  private studioCamera = new THREE.PerspectiveCamera(32, 1, 0.1, 10);
+  private pose = new Sim({ seed: 1 }).players[0];
+  private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
   updateMenuCamera(dt: number): void {
+    this.inMenu = true;
+    if (!this.portrait) return;
     this.t += dt;
-    const a = this.t * 0.12;
-    this.camera.position.set(Math.sin(a) * 2.2, 3.4 + Math.sin(a * 0.7) * 0.4, COURT.L + 4.2);
-    this.camera.lookAt(0, 1.7, 3);
+    const cam = this.studioCamera;
+    const aspect = this.camera.aspect;
+    const narrow = aspect <= 1;
+    const distance = Math.max(2.56, (narrow ? 2.33 : 3.83) / aspect);
+    cam.position.set(-0.38 * distance, 1.12, -0.925 * distance);
+    cam.lookAt(0, narrow ? 1.52 - distance * 0.12 : 1.21, 0);
+    cam.setViewOffset(aspect, 1, (narrow ? -0.08 : -0.228) * aspect, 0, aspect, 1);
+    cam.updateMatrixWorld();
+    const p = this.pose;
+    p.x = p.z = 0;
+    const time = this.reducedMotion.matches ? 0 : this.t;
+    p.face = 0.06 * Math.sin(time * 0.55);
+    this.portrait.update(dt, p, { x: 1.1, y: 1.48, z: -3 }, true);
+    this.portrait.root.position.y = 0.006 * Math.sin(time * 2);
+    this.portrait.frame(cam, dt);
+  }
+
+  private projectedHeads = [new THREE.Vector3(), new THREE.Vector3()];
+  playerScreen(i: 0 | 1): THREE.Vector3 {
+    const actor = this.avatars[i], head = actor.headAnchor;
+    const p = this.projectedHeads[i].setFromMatrixPosition((head ?? actor.root).matrixWorld);
+    p.y += head ? 0.29 : 1.84;
+    return p.project(this.camera);
+  }
+
+  private projectedBall = new THREE.Vector3();
+  ballScreen(): THREE.Vector3 | null {
+    if (!this.ball.visible) return null;
+    const p = this.projectedBall.copy(this.ball.position).project(this.camera);
+    return p.z < -1 || p.z > 1 ? null : p;
   }
 
   /** Where the ball is drawn right now, as one number that changes whenever it moves. */
@@ -700,6 +770,7 @@ export class View {
   }
 
   render(): void {
-    this.renderer.render(this.scene, this.camera);
+    if (this.inMenu) this.renderer.render(this.studio, this.studioCamera);
+    else this.renderer.render(this.scene, this.camera);
   }
 }

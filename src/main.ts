@@ -3,6 +3,7 @@ import { PAD_NAMES } from './gamepad';
 import { InputManager } from './input';
 import { PadMenu } from './padmenu';
 import { AimView, View } from './render/view';
+import { TitleLogo } from './render/title';
 import { AIController, DIFFICULTY } from './sim/ai';
 import { COURT, DT, boxSide } from './sim/constants';
 import { clamp } from './sim/math';
@@ -11,6 +12,7 @@ import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveCont
 import { Net, SERVER_URL } from './net';
 import { Claim, HOST_EVENTS, Pose, Snapshot, applySnapshot, judgeClaim, poseOf, takeSnapshot } from './sim/online';
 import { Idx, Input, Sim, SimEvent, emptyInput } from './sim/sim';
+import { Lane, Swipe, rallySwipeType, readSwipe } from './sim/swipe';
 import { Settings, Stats2, UI, loadSettings, statEffects } from './ui';
 
 declare global {
@@ -55,6 +57,7 @@ const canvas = document.getElementById('game') as HTMLCanvasElement;
 // the code has arrived (the first slice of the bar); the player model is the rest
 loadProgress(0.12, 'Loading the court and players…');
 const view: View = new View(canvas, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
+const logo = new TitleLogo();
 started = true;
 const sound = new Sound();
 const settings = loadSettings();
@@ -62,6 +65,7 @@ const settings = loadSettings();
 if (!DESKTOP) settings.fullscreen = false;
 
 let sim: Sim | null = null;
+let online: OnlineState | null = null;
 let ai: AIController | null = null;
 let autoplay: AIController | null = null;
 let assist: AIController | null = null;
@@ -91,14 +95,14 @@ const input = new InputManager({
   },
 });
 /** Aim: a direction from the player (yaw) and a height on whichever wall that direction meets. */
-const aim = { holding: false, yaw: 0, h: 1.3, centred: false };
+const aim = { holding: false, yaw: 0, h: 1.3, centred: false, dx: 0, dy: 0, swipe: null as Swipe | null };
 /**
  * Shuffling or lunging lines up a rail: the aimpoint goes straight ahead of the player on the
  * front wall (same distance from the side wall as the player), at the ball's height right now.
  * It stays in line with the player as they move, until the mouse takes over.
  */
 function railAim(): void {
-  if (!sim) return;
+  if (!sim || (aim.holding && aim.swipe)) return;
   aim.yaw = 0;
   // the ball's height, kept inside the band that makes a length drive from here: the ball can be
   // anywhere from the floor to the ceiling at the moment the key goes down
@@ -120,11 +124,13 @@ function qtePress(): void {
   if (qte.result === 'hit') sound.click();
 }
 let qSwing: ShotType | null = null;
+let qSwipe: Lane | undefined;
 let qTarget: { x: number; y: number; z: number } | null = null;
 let qLet = false;
 let qBox = false;
 let qSkip = false;
 let qLunge = false;
+let qShuffle = false;
 let qRail = false;
 /**
  * Lunge lock-on. Space down starts the lunge; letting go of Space hits the ball as a rail as
@@ -161,6 +167,10 @@ const STICK_YAW_PER_S = 2.0;
 const STICK_HEIGHT_PER_S = 3.8;
 
 function applySettings(): void {
+  view.selectPortrait(settings.female);
+  if (!sim && online?.role === 'guest' && ui.screen === 'room') {
+    online.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: settings.female });
+  }
   sound.setVolume(settings.volume);
   sound.voice = settings.voice;
   if (!settings.voice) sound.hush();
@@ -210,6 +220,7 @@ const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
   leaveRoom: () => toMenu(),
 });
 ui.setOnlineAvailable(!!SERVER_URL);
+const zero = document.getElementById('bagel-zero')!;
 applySettings();
 
 // ------------------------------------------------------------------ pointer lock: the cursor cannot leave while playing
@@ -251,24 +262,27 @@ const pauseReasons: string[] = [];
 const playable = (): boolean => !!sim && mode === 'playing' && ui.screen === null;
 
 function currentAim(): AimPoint | null {
-  if (!sim) return null;
+  if (!sim || aim.swipe) return null;
   const pl = sim.players[HUMAN];
   return aimPointFrom(pl.x, pl.z, aim.yaw, aim.h);
 }
 
 function shotMode(): ShotType {
+  if (aim.holding && aim.swipe) return aim.swipe.shot;
   return input.dropHeld() ? 'drop' : input.lobHeld() ? 'lob' : 'drive';
 }
 
-function beginAim(): void {
+function beginAim(mouse = false): void {
   if (!playable() || !sim) return;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN;
   if (sim.phase !== 'live' && !serving) return;
   aim.holding = true;
+  aim.dx = aim.dy = 0;
+  aim.swipe = !serving && mouse && settings.aimMode === 'swipe' ? readSwipe(0, 0) : null;
   if (lock.live) lock.aimed = true; // a click during a lunge takes over from the lock-on
-  // the aimpoint starts where the player is facing
+  // Serve from either box with the crosshair at the centre of the front wall.
   const pl = sim.players[HUMAN];
-  aim.yaw = pl.face;
+  aim.yaw = serving ? yawTo(pl.x, pl.z, 0, 0) : pl.face;
   aim.h = serving ? SERVE_AIM_Y : 1.3;
   aim.centred = false;
   // shuffling, or just out of a lunge: set up for a rail
@@ -287,10 +301,11 @@ function releaseAim(type?: ShotType): void {
   const power = qte.active && qte.result === 'hit';
   qte.active = false;
   const a = currentAim();
-  if (!a || !playable()) return;
-  qSwing = type ?? shotMode();
-  qTarget = a.p;
-  qRail = aim.centred;
+  if ((!a && !aim.swipe) || !playable()) return;
+  qSwing = type ?? aim.swipe?.shot ?? shotMode();
+  qSwipe = aim.swipe?.lane;
+  qTarget = a?.p ?? null;
+  qRail = !aim.swipe && aim.centred;
   qPower = power;
 }
 
@@ -314,6 +329,7 @@ function lungePress(): void {
 }
 /** Shift / left trigger going down while the racket is ready: line up a rail. */
 function shufflePress(): void {
+  qShuffle = true; // retain a quick tap even if released before the next simulation step
   if (aim.holding && sim && sim.phase === 'live') railAim();
 }
 
@@ -332,6 +348,14 @@ function handlePad(dt: number): void {
   const pad = input.pad;
   if (!pad.connected) return;
   if (pad.active) unlockSound();
+  if (ui.screen === 'title') {
+    if (loaderDone && pad.pressed.size) {
+      ui.show('menu');
+      padMenu.highlight();
+      sound.click();
+    }
+    return;
+  }
   if (pad.pressed.has('view')) toggleFullscreen();
   if (pad.pressed.has('menu')) { pauseOrBack(); return; }
 
@@ -376,6 +400,15 @@ function unlockSound(): void {
   }
 }
 window.addEventListener('keydown', (e) => {
+  if (ui.screen === 'title') {
+    if (!loaderDone || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    input.keys.clear();
+    unlockSound();
+    sound.click();
+    ui.show('menu');
+    return;
+  }
   // typing a name or a room code: the letters are not game keys
   if (e.target instanceof HTMLInputElement && e.target.type === 'text') {
     if (e.code === 'Escape') { e.target.blur(); pauseOrBack(); }
@@ -416,6 +449,12 @@ document.addEventListener('mousemove', (e) => {
   if (!aim.holding || (e.movementX === 0 && e.movementY === 0)) return;
   aim.centred = false;
   const k = settings.sensitivity;
+  if (aim.swipe) {
+    aim.dx += e.movementX * k;
+    aim.dy += e.movementY * k;
+    aim.swipe = readSwipe(aim.dx, aim.dy);
+    return;
+  }
   aim.yaw += e.movementX * YAW_PER_PX * k;
   aim.h = clamp(aim.h - e.movementY * HEIGHT_PER_PX * k, 0.03, COURT.CEILING - 0.05);
 });
@@ -424,7 +463,7 @@ document.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !playable()) return;
   if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
   if (document.pointerLockElement !== canvas) lockPointer();
-  beginAim();
+  beginAim(true);
 });
 document.addEventListener('mouseup', (e) => {
   if (e.button === 0) releaseAim();
@@ -455,7 +494,7 @@ interface OnlineState {
   /** Game speed for this match (the host's setting, used by both). */
   pace: number;
   /** Host: what the guest said about themselves on joining. */
-  peer: { name: string; stats: Stats2 } | null;
+  peer: { name: string; stats: Stats2; female: boolean } | null;
   /** Host: the guest's latest position, and their requests waiting for the next step. */
   peerPose: Pose | null;
   peerLet: boolean;
@@ -476,7 +515,6 @@ interface OnlineState {
   rtt: number;
   lastSend: number;
 }
-let online: OnlineState | null = null;
 const pace = (): number => (online ? online.pace : settings.pace);
 const myName = (fallback: string): string => settings.name.trim() || fallback;
 const clean = (s: unknown, fallback: string): string => (typeof s === 'string' && s.trim() ? s.replace(/[<>&"']/g, '').trim().slice(0, 14) : fallback);
@@ -525,7 +563,7 @@ async function joinRoom(raw: string): Promise<void> {
   try {
     await o.net.join(code);
     if (online !== o) return;
-    o.net.send('hello', { name: myName('Guest'), stats: settings.stats });
+    o.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: settings.female });
     showRoom('You are in. Waiting for the host to start the match…');
   } catch (e) {
     if (online !== o) return;
@@ -535,6 +573,7 @@ async function joinRoom(raw: string): Promise<void> {
 }
 
 interface OnlineMatch {
+  female: [boolean, boolean];
   seed: number; bestOf: 3 | 5; pace: number; names: [string, string];
   speeds: [number, number]; sigmas: [number, number]; driveSpeeds: [number, number]; hitHeats: [number, number]; endurances: [number, number];
 }
@@ -545,6 +584,7 @@ function startOnline(): void {
   if (!o || o.role !== 'host' || !o.peer) return;
   const a = statEffects(settings.stats), b = statEffects(o.peer.stats);
   const m: OnlineMatch = {
+    female: [settings.female, o.peer.female],
     seed: seedCounter++ * 7919, bestOf: settings.bestOf, pace: settings.pace,
     names: [myName('Host'), o.peer.name === myName('Host') ? o.peer.name + ' 2' : o.peer.name],
     speeds: [a.runSpeed, b.runSpeed], sigmas: [a.sigma, b.sigma], driveSpeeds: [a.driveSpeed, b.driveSpeed],
@@ -560,6 +600,7 @@ function beginOnline(m: OnlineMatch): void {
   if (!o) return;
   const host = o.role === 'host';
   HUMAN = host ? 0 : 1;
+  view.selectPlayers(m.female?.[0] === true, m.female?.[1] === true);
   sim = new Sim({ seed: m.seed, bestOf: m.bestOf, names: m.names, speeds: m.speeds, sigmas: m.sigmas, driveSpeeds: m.driveSpeeds, hitHeats: m.hitHeats, endurances: m.endurances });
   if (host) {
     sim.puppet = [false, true];
@@ -576,7 +617,6 @@ function beginOnline(m: OnlineMatch): void {
   assist = null;
   if (autoplay) autoplay = new AIController(HUMAN, DIFFICULTY.medium, seedCounter * 17);
   resetForMatch();
-  ui.me = HUMAN;
   ui.setOnline(true);
   mode = 'playing';
   ui.show(null);
@@ -594,7 +634,7 @@ function onNetMessage(type: string, data: unknown): void {
   if (o.role === 'host') {
     if (type === 'hello') {
       const st = (d.stats ?? {}) as Record<string, unknown>;
-      o.peer = { name: clean(d.name, 'Guest'), stats: { power: unit(st.power), legs: unit(st.legs) } };
+      o.peer = { name: clean(d.name, 'Guest'), female: d.female === true, stats: { power: unit(st.power), legs: unit(st.legs) } };
       if (!sim) showRoom(`${o.peer.name} is here. Start the match when you are both ready.`);
     } else if (type === 'p') {
       const pose = d.pose as Pose | undefined;
@@ -696,7 +736,6 @@ function onlineSend(now: number): void {
 function dropOnline(): void {
   if (online) { const n = online.net; online = null; n.leave(); }
   HUMAN = 0;
-  ui.me = 0;
   ui.setOnline(false);
 }
 
@@ -718,8 +757,9 @@ function endOnline(title: string, text: string): void {
 // ------------------------------------------------------------------ match control
 /** Clear everything left over from the last match. */
 function resetForMatch(): void {
+  qSwipe = undefined;
   acc = 0;
-  qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false;
+  qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false; qShuffle = false;
   aim.holding = false;
   before.valid = false;
   clearLock();
@@ -728,6 +768,7 @@ function resetForMatch(): void {
 }
 
 function startMatch(): void {
+  view.selectPlayers(settings.female, false);
   dropOnline();
   const cfg = DIFFICULTY[settings.difficulty];
   const fx = statEffects(settings.stats);
@@ -908,6 +949,14 @@ function handle(e: SimEvent): void {
 
 function hints(): void {
   if (!sim) return;
+  ui.servePrompts(sim.phase === 'preServe' && sim.server === HUMAN);
+  if (aim.holding && aim.swipe) {
+    const { shot, lane } = aim.swipe;
+    const side = lane === 0 ? 'Straight' : lane < 0 ? 'Left' : 'Right';
+    const name = shot === 'drive' ? 'rail' : rallySwipeType(shot, sim.ball.p.y);
+    ui.hint(`<b>${side} ${name}</b>`);
+    return;
+  }
   if (sim.phase === 'preServe') {
     if (sim.server === HUMAN) {
       if (input.usingPad) {
@@ -978,7 +1027,10 @@ function frame(now: number, background = false): void {
   ui.tick(dt);
   if (loaderDone && !document.hidden) view.adapt((now - prevFrame) / 1000);
   prevFrame = now;
-  if (!loaderDone && view.modelStatus !== 'loading') loadFinished();
+  if (!loaderDone && view.modelStatus !== 'loading' && logo.ready) {
+    if (logo.failed) zero.textContent = '0';
+    loadFinished();
+  }
   input.poll();
   handlePad(dt);
 
@@ -1009,20 +1061,29 @@ function frame(now: number, background = false): void {
           if (!input.lungeHeld()) lock.wantLunge = false;
           if (lock.wantLunge && !lock.live && sim.phase === 'live') qLunge = true;
           lockOnSwing();
-          if (qSwing) { h.swing = qSwing; h.target = qTarget; h.power = qPower; h.rail = qRail; }
+          if (qSwing) { h.swing = qSwing; h.target = qTarget; h.power = qPower; h.rail = qRail; h.swipe = qSwipe; }
+          qSwipe = undefined;
           qPower = false;
           h.let = qLet; h.skip = qSkip; h.lunge = qLunge;
+          h.shuffle ||= qShuffle;
+          qShuffle = false;
           if (qBox && sim.phase === 'preServe' && sim.server === HUMAN) h.box = sim.serveBox === 'R' ? 'L' : 'R';
           qSwing = null; qTarget = null; qRail = false; qLet = false; qBox = false; qSkip = false; qLunge = false;
         }
       }
       const wasInterval = sim.phase === 'interval';
+      const oldBox = sim.serveBox;
       rememberStep(sim);
       if (!online) sim.step([h, (ai as AIController).think(sim)]);
       else if (online.role === 'host') hostStep(sim, h);
       else guestStep(sim, h);
       for (const e of sim.drainEvents()) { onlineEvent(e); handle(e); }
       if (!sim) break; // the match ended under us
+      if (aim.holding && sim.phase === 'preServe' && sim.server === HUMAN && oldBox !== sim.serveBox) {
+        const pl = sim.players[HUMAN];
+        aim.yaw = yawTo(pl.x, pl.z, 0, 0);
+        aim.h = SERVE_AIM_Y;
+      }
       if (wasInterval && sim.phase !== 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
     }
     if (acc > DT * maxSteps) { acc = 0; before.valid = false; }
@@ -1052,12 +1113,17 @@ function frame(now: number, background = false): void {
     drawBlended(s, clamp(acc / DT, 0, 1), () => view.update(s, dt * pace(), HUMAN, av, !autoplay && s.phase === 'live'));
   } else if (sim) {
     view.update(sim, 0, HUMAN, null, false);
-  } else {
+  } else if (ui.screen !== 'title') {
     view.updateMenuCamera(dt);
   }
   onlineSend(now);
   if (background) return;
-  view.render();
+  if (ui.screen === 'title') logo.render(view.renderer, zero, now);
+  else view.render();
+  const ballPos = sim ? view.ballScreen() : null;
+  if (sim) ui.playerTags(view.playerScreen(0), view.playerScreen(1), ballPos);
+  const swipe = aim.holding && playable() && !autoplay ? aim.swipe : null;
+  ui.swipeRing(swipe, ballPos, !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0);
   requestAnimationFrame((t) => frame(t));
 }
 requestAnimationFrame((t) => frame(t));
@@ -1131,7 +1197,8 @@ window.__squash = {
       mode, screen: ui.screen, phase: sim.phase, score: sim.score, games: sim.games, history: sim.gameHistory, server: sim.server,
       serveBox: sim.serveBox, boxChoice: sim.boxChoice, winner: sim.winner, time: sim.time, stats: sim.stats, toPlay: sim.toPlay,
       ball: sim.ball.p, canHit: sim.canHit(HUMAN), inReach: sim.inReach(HUMAN),
-      players: sim.players.map((p) => ({
+      players: sim.players.map((p, i) => ({
+        female: view.isFemale(i), cut: p.cut,
         x: p.x, z: p.z, face: p.face, endurance: p.endurance, enduranceMax: p.enduranceMax, speed: Math.hypot(p.vx, p.vz), topSpeed: p.speed, sigma: p.sigma,
         driveSpeed: p.driveSpeed, ready: p.ready, swingT: p.swingT, lunging: !!p.lunge, lungeBonus: p.lungeBonus, shuffling: p.shuffling,
       })),

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { SWING_START, SWING_TOTAL } from '../sim/constants';
+import { CUT_DURATION, OVERHEAD_Y, SWING_START, SWING_TOTAL } from '../sim/constants';
 import { V3, clamp } from '../sim/math';
 import { PlayerState } from '../sim/sim';
 import { CEL, makeCelMaterial, syncCel } from './cel';
@@ -13,6 +13,7 @@ export const PLAYER_HEIGHT = 1.8;
 
 /** Anything the view can draw as a player. */
 export interface Actor {
+  readonly headAnchor?: THREE.Object3D;
   root: THREE.Object3D;
   update(dt: number, p: PlayerState, ball: V3, watchBall: boolean): void;
   /** Per-frame material upkeep (cel shader uniforms). */
@@ -115,8 +116,6 @@ export const POSE = {
   cockBack: [0.2, 0.93, 0.3] as [number, number, number],
   /** Share of the racket arm kept in the ready pose while running (the rest follows the run clip). */
   runArmShare: 0.82,
-  /** A ball above this height at the start of a swing is hit overhead. */
-  overheadAbove: 1.9,
 };
 
 const D = Math.PI / 180;
@@ -170,6 +169,17 @@ export class ModelAvatar implements Actor {
   private run: Clip | null = null;
   private wWalk = 0;
   private wRun = 0;
+  private stride = 0;
+  private shuffle = 0;
+  private stepPhase = 0;
+  private breath = 0;
+  private lastX = 0;
+  private lastZ = 0;
+  private bank = 0;
+  private pitch = 0;
+  private reachX = 0;
+  private reachZ = -1;
+  private contactHeight = 1;
   private yaw = 0;
   private swingSide = 1;
   private wasSwinging = false;
@@ -186,6 +196,10 @@ export class ModelAvatar implements Actor {
   readonly hooked: { bones: string[]; clips: string[] };
 
   constructor(asset: PlayerAsset, kitSwap: boolean, grip: number) {
+    // The second export numbers its spine from the shoulders down.
+    if (asset.boneNames.includes('Spine02')) this.aliases = {
+      Spine02: 'Spine', Spine01: 'Spine1', Spine: 'Spine2', neck: 'Neck',
+    };
     const inner = new THREE.Group();
     // the model was exported facing +z; the game's "forward" for a player is -z
     inner.rotation.y = Math.PI;
@@ -197,7 +211,7 @@ export class ModelAvatar implements Actor {
     this.model.traverse((o) => {
       const b = o as THREE.Bone;
       if (b.isBone) {
-        this.bones.set(boneKey(b.name), b);
+        this.bones.set(this.key(b.name), b);
         this.rest.set(b, { q: b.quaternion.clone(), p: b.position.clone() });
       }
       const m = o as THREE.SkinnedMesh;
@@ -244,15 +258,23 @@ export class ModelAvatar implements Actor {
     this.hooked = { bones: used.filter((n) => this.bones.has(n)).map((n) => (this.bones.get(n) as THREE.Bone).name), clips: clipNames };
   }
 
+  get headAnchor(): THREE.Object3D | undefined { return this.bone('Head') ?? undefined; }
+
   private bone(key: string): THREE.Bone | null {
     return this.bones.get(key) ?? null;
+  }
+
+  private aliases: Record<string, string> = {};
+  private key(name: string): string {
+    const key = boneKey(name);
+    return this.aliases[key] ?? key;
   }
 
   private bindClip(c: THREE.AnimationClip): Clip {
     const byBone = new Map<THREE.Bone, Track>();
     for (const t of c.tracks) {
       const dot = t.name.lastIndexOf('.');
-      const bone = this.bones.get(boneKey(t.name.slice(0, dot)));
+      const bone = this.bones.get(this.key(t.name.slice(0, dot)));
       if (!bone) continue;
       const prop = t.name.slice(dot + 1);
       let tr = byBone.get(bone);
@@ -355,20 +377,36 @@ export class ModelAvatar implements Actor {
     let dy = -p.face - this.yaw;
     while (dy > Math.PI) dy -= 2 * Math.PI;
     while (dy < -Math.PI) dy += 2 * Math.PI;
-    this.yaw += dy * Math.min(1, dt * 14);
+    this.yaw += dy * (1 - Math.exp(-dt * (p.shuffling ? 30 : 21)));
     this.root.rotation.y = this.yaw;
     const fwdX = -Math.sin(this.yaw), fwdZ = -Math.cos(this.yaw);
     const along = p.vx * fwdX + p.vz * fwdZ; // + = moving the way they face
 
-    // ---- locomotion: crossfade rest / Walking / Running by speed
-    const tRun = smooth(2.3, 3.7, speed);
-    const tWalk = smooth(0.3, 0.95, speed) * (1 - tRun);
-    const k = Math.min(1, dt * 9);
+    const acrossSpeed = p.vx * Math.cos(this.yaw) - p.vz * Math.sin(this.yaw);
+    const side = acrossSpeed / Math.max(1, speed);
+    const forward = along / Math.max(1, speed);
+    const cut = Math.sin(Math.PI * p.cut / CUT_DURATION);
+    const k = 1 - Math.exp(-dt * 18);
+    // Bank into acceleration, including braking and reversing without turning.
+    const ax = (p.vx - this.lastX) / Math.max(dt, 0.01);
+    const az = (p.vz - this.lastZ) / Math.max(dt, 0.01);
+    this.lastX = p.vx;
+    this.lastZ = p.vz;
+    this.bank = lerp(this.bank, clamp((ax * Math.cos(this.yaw) - az * Math.sin(this.yaw)) * 0.005, -0.23, 0.23), k);
+    this.pitch = lerp(this.pitch, clamp((ax * fwdX + az * fwdZ) * 0.004, -0.14, 0.2), k);
+    this.breath += dt * (2.5 + 1.6 * (1 - p.endurance / p.enduranceMax));
+    this.shuffle = lerp(this.shuffle, p.shuffling ? 1 : 0, k);
+    const tRun = smooth(2.3, 3.7, speed) * (1 - this.shuffle);
+    const tWalk = smooth(0.1, 0.85, speed) * (1 - this.shuffle - tRun);
     this.wRun += (tRun - this.wRun) * k;
     this.wWalk += (tWalk - this.wWalk) * k;
     const backwards = along < -0.3 * speed ? -1 : 1;
-    if (this.walk) this.walk.time = (((this.walk.time + dt * clamp(speed / 1.55, 0.7, 2.1) * backwards) % this.walk.duration) + this.walk.duration) % this.walk.duration;
-    if (this.run) this.run.time = (((this.run.time + dt * clamp(speed / 4.6, 0.75, 1.5) * backwards) % this.run.duration) + this.run.duration) % this.run.duration;
+    // Both clips sample the same stride phase so transitions don't swap support legs.
+    const strideLength = lerp(1.6, 2.9, smooth(1.6, 4.6, speed));
+    this.stride = (1 + this.stride + dt * Math.min(2.3, speed / strideLength) * backwards) % 1;
+    if (this.walk) this.walk.time = this.stride * this.walk.duration;
+    if (this.run) this.run.time = this.stride * this.run.duration;
+    this.stepPhase = (this.stepPhase + dt * Math.min(3.1, speed / 0.96)) % 1;
     this.pose();
     this.root.updateMatrixWorld(true);
     const rootQ = new THREE.Quaternion();
@@ -377,28 +415,50 @@ export class ModelAvatar implements Actor {
     const still = 1 - Math.min(1, this.wWalk + this.wRun);
 
     // ---- stance: ready crouch when still, deep lunge on a lunge
-    const lunging = !!p.lunge || p.lungeBonus > 0.55;
-    this.lungeK += ((lunging ? 1 : 0) - this.lungeK) * Math.min(1, dt * 16);
+    if (p.lunge && speed > 1) {
+      this.reachX = side;
+      this.reachZ = -forward;
+    }
+    const lunging = !!p.lunge || p.lungeBonus > 0.8;
+    this.lungeK = lerp(this.lungeK, lunging ? 1 : 0, 1 - Math.exp(-dt * (lunging ? 22 : 10)));
     const L = this.lungeK;
-    const plant = Math.max(still, L);
+    const shuffle = this.shuffle * (1 - L);
+    const plant = Math.max(still, L, shuffle, cut);
+    const step = shuffle * smooth(0.1, 1, speed);
+    const bounce = Math.abs(Math.sin(this.stepPhase * 2 * Math.PI));
     const hips = this.bone('Hips');
     if (hips && plant > 0.001) {
-      const drop = lerp(0.075 * still, 0.3, L);
-      v1.setFromMatrixPosition(hips.matrixWorld).add(local(0, -drop, -0.12 * L - 0.02 * still));
+      const drop = lerp(still * (0.075 + 0.006 * Math.sin(this.breath)) + shuffle * 0.055
+        - 0.034 * step * bounce + 0.105 * cut, 0.29, L);
+      v1.setFromMatrixPosition(hips.matrixWorld).add(local(0.12 * L * this.reachX + 0.06 * cut * side,
+        -drop, 0.12 * L * this.reachZ - 0.02 * still));
       (hips.parent as THREE.Object3D).worldToLocal(v1);
       hips.position.copy(v1);
       hips.updateMatrixWorld(true);
     }
     const spine = this.bone('Spine');
     if (spine) {
-      const lean = 0.2 * still * (1 - L) + 0.34 * L;
-      if (lean > 0.001) this.turn(spine, q1.setFromAxisAngle(local(1, 0, 0), -lean));
+      const lean = 0.2 * still * (1 - L) + 0.29 * L + this.pitch + 0.12 * cut * forward;
+      this.turn(spine, q1.setFromAxisAngle(local(1, 0, 0), -lean));
+      const bank = this.bank + side * (0.12 * step + 0.22 * cut) + 0.26 * L * this.reachX;
+      this.turn(spine, q1.setFromAxisAngle(local(0, 0, 1), -bank));
     }
     if (plant > 0.001) {
-      // feet stay where they stand at rest; in a lunge the racket-side foot drives forward
-      const place = (kk: 0 | 1, dx: number, dz: number): THREE.Vector3 => this.ankleRest[kk].clone().add(new THREE.Vector3(dx, 0, dz)).applyQuaternion(rootQ).add(this.root.position);
-      this.leg('Left', 0, place(0, -0.03 * L, 0.42 * L), local(-0.3, 0, -1), rootQ, plant);
-      this.leg('Right', 1, place(1, 0.04 * L, -0.5 * L), local(0.3, 0, -1), rootQ, plant);
+      // Move the supporting foot backwards at court speed. Lift only the returning shoe.
+      for (const i of [0, 1] as const) {
+        const sign = i ? 1 : -1;
+        const phase = (this.stepPhase + i * 0.5) % 1;
+        const lift = phase < 0.5 ? 0 : Math.sin((phase - 0.5) * 2 * Math.PI);
+        const travel = step * (phase < 0.5 ? 0.24 - 0.96 * phase : 0.48 * ease(2 * phase - 1) - 0.24);
+        const lead = this.reachX < -0.25 ? -1 : 1;
+        const reach = L * (sign === lead ? 0.44 : -0.26);
+        const width = 0.075 * shuffle + 0.1 * cut;
+        const target = this.ankleRest[i].clone().add(new THREE.Vector3(
+          sign * width + side * travel + this.reachX * reach,
+          0.09 * lift * step + 0.085 * cut * Math.max(0, sign * side),
+          -forward * travel + this.reachZ * reach)).applyQuaternion(rootQ).add(this.root.position);
+        this.leg(i ? 'Right' : 'Left', i, target, local(sign * 0.32 + side * step * 0.3, 0, -1), rootQ, plant);
+      }
     }
 
     // ---- swing, ready and carry of the racket arm
@@ -408,7 +468,8 @@ export class ModelAvatar implements Actor {
       const dx = ball.x - p.x, dz = ball.z - p.z;
       this.swingSide = dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw) >= 0 ? 1 : -1;
       // a ball above the head (the serve, a high volley) is taken with an overhead swing
-      this.overhead = ball.y > POSE.overheadAbove;
+      this.overhead = ball.y > OVERHEAD_Y;
+      this.contactHeight = ball.y;
     }
     this.wasSwinging = swinging;
     // the standing pose is the ready position: racket up in front, elbow bent, wrist cocked
@@ -417,7 +478,8 @@ export class ModelAvatar implements Actor {
     let elbow = POSE.readyElbow * D;
     let twist = 0;
     let cock = 1; // 1 = wrist cocked (racket head up), 0 = racket in line with the forearm
-    if (swinging && this.overhead) {
+    const smash = p.swingShot === 'smash';
+    if (swinging && (this.overhead || smash)) {
       const u = p.swingT / SWING_TOTAL;
       const hitU = (SWING_START + 0.03) / SWING_TOTAL;
       if (u < hitU) {
@@ -427,9 +489,9 @@ export class ModelAvatar implements Actor {
         elbow = lerp(115, 6, e) * D;
         cock = 1 - e;
       } else {
-        const e = ease(clamp((u - hitU) / (1 - hitU), 0, 1));
+        const e = ease(clamp((u - hitU) / (1 - hitU) * (smash ? 1.35 : 1), 0, 1));
         sweep = lerp(82, 118, e) * D;
-        raise = lerp(168, 48, e) * D;
+        raise = lerp(168, smash ? 20 : 48, e) * D;
         elbow = lerp(6, 35, e) * D;
         cock = 0;
       }
@@ -442,7 +504,7 @@ export class ModelAvatar implements Actor {
       // Keep the right elbow in front of the chest on backhand preparation.
       const back = this.swingSide < 0 ? 15 : drop ? -35 : -65;
       const through = drop ? 95 : 165;
-      const contactRaise = lob ? 42 : 58;
+      const contactRaise = clamp((lob ? 42 : 58) + (this.contactHeight - 0.85) * 34, 30, 103);
       const endRaise = lob ? 150 : drop ? 70 : 105;
       let f: number;
       if (u < hitU) {
@@ -513,9 +575,9 @@ export class ModelAvatar implements Actor {
       this.turn(hand, delta);
     }
     // the free arm balances when standing; the clips swing it when moving
-    const freeW = Math.max(still, L, stroke) * 0.95;
+    const freeW = Math.max(still, L, stroke, cut, shuffle) * 0.95;
     this.aim(this.bone('LeftArm'), this.bone('LeftForeArm'), local(-0.42 - 0.3 * L - 0.42 * stroke, -0.86, -0.22 + 0.5 * L + twist), freeW);
-    this.aim(this.bone('LeftForeArm'), this.bone('LeftHand'), local(-0.2 - 0.5 * L, -0.5, -0.84 + 0.6 * L), freeW);
+    this.aim(this.bone('LeftForeArm'), this.bone('LeftHand'), local(-0.2 - 0.5 * L - 0.45 * cut, -0.5 + 0.55 * step, -0.84 + 0.6 * L), freeW);
 
     // ---- the head follows the ball
     const bx = ball.x - p.x, bz = ball.z - p.z;

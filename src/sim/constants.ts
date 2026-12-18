@@ -30,6 +30,7 @@ export const PLAYER_H = 1.8;
 export const REACH = 1.3; // horizontal racket reach from body centre
 export const REACH_MIN_Y = 0.02;
 export const REACH_MAX_Y = 2.35;
+export const OVERHEAD_Y = 1.9;
 
 export const SWING_START = 0.06; // racket can meet the ball from here ...
 export const SWING_END = 0.3; // ... until here (seconds after the swing starts)
@@ -45,3 +46,4 @@ export const LUNGE_DIST = REACH * 1.5;
 export const LUNGE_SPEED = 8.5;
 /** Shuffling is this fraction of sprint speed and costs no endurance. */
 export const SHUFFLE_FACTOR = 0.5;
+export const CUT_DURATION = 0.2;

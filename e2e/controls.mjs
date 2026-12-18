@@ -25,10 +25,12 @@ const report = {};
 
 await page.waitForFunction(() => window.__squash && window.__squash.ready, null, { timeout: 20000 });
 const size = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
+await page.click('#scr-title button');
 await snap('20-menu');
 
 // --- 1. the two stat sliders: strength against accuracy, speed against endurance
 await page.click('text=Play vs AI');
+await page.selectOption('#scr-setup .aim-mode', 'precision');
 await sleep(200);
 const slide = async (id, frac) => {
   const b = await page.locator(id).boundingBox();
@@ -57,10 +59,10 @@ await sleep(500);
 await page.evaluate(() => window.__squash.set('autoMove', true));
 // the endurance bar is on screen, drawn to the size the stats give it
 {
-  const box = await page.locator('#et0').boundingBox();
+  const box = await page.locator('#tag0 #et0').boundingBox();
   const s0 = await state();
   report.enduranceBar = { box, max: s0.players[0].enduranceMax };
-  if (!box || box.width < 120 || box.height < 10 || box.y < 0 || box.y + box.height > size.h) fail('endurance bar is not visible: ' + JSON.stringify(box));
+  if (!box || box.width < 30 || box.width > 85 || box.height < 4 || box.height > 8 || box.y < 0 || box.y + box.height > size.h) fail('endurance bar is not visible: ' + JSON.stringify(box));
   if (Math.abs(s0.players[0].enduranceMax - 1.0) > 0.05) fail('middle slider should give a standard endurance bar: ' + s0.players[0].enduranceMax);
 }
 let lastRallyEnd = null, regainedBetweenRallies = 0;

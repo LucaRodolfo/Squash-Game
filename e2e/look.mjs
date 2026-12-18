@@ -22,6 +22,7 @@ const state = () => page.evaluate(() => window.__squash.state());
 await page.waitForFunction(() => window.__squash && window.__squash.ready, null, { timeout: 20000 });
 await page.waitForTimeout(700);
 await snap('01-menu');
+await page.click('#scr-title button');
 await page.click('text=Play vs AI');
 await page.waitForTimeout(200);
 await snap('02-setup');

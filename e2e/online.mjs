@@ -45,8 +45,9 @@ try {
 
   // ---- the lobby
   const A = await open('host', url);
+  await A.click('#scr-title button');
   check('menu offers Create room and Join room', (await A.locator('[data-act="create-room"]:visible').count()) === 1 && (await A.locator('[data-go="join"]:visible, [data-act="join"]:visible').count()) >= 1);
-  await A.evaluate(() => { window.__squash.set('name', 'Ann'); });
+  await A.evaluate(() => { window.__squash.set('name', 'AlexandraSmith'); });
   await A.locator('[data-act="create-room"]').click();
   await A.waitForFunction(() => /^[A-Z]{4}$/.test(window.__squash.online()?.code ?? ''), null, { timeout: 10000 });
   const code = (await st(A)).online.code;
@@ -68,6 +69,7 @@ try {
   await B.goto(`${url}?room=${code}&lag=${LAG}`, { waitUntil: 'domcontentloaded' });
   await B.waitForFunction(() => window.__squash && window.__squash.ready && window.__squash.online()?.role === 'guest' && window.__squash.state().screen === 'room', null, { timeout: 15000 });
   check('the invite link joins the room', true);
+  await B.click('#scr-room [data-character="female"]');
   check('the room code leaves the address bar', !/room=/.test(B.url()) && /lag=/.test(B.url()), B.url());
   await B.evaluate(() => { window.__squash.set('voice', false); window.__squash.set('volume', 0); });
   await A.waitForFunction(() => window.__squash.online()?.peer === true, null, { timeout: 10000 });
@@ -85,6 +87,12 @@ try {
   await A.locator('[data-act="start-online"]').click();
   await B.waitForFunction(() => window.__squash.state().mode === 'playing' && window.__squash.state().phase !== 'none', null, { timeout: 10000 });
   let a = await st(A), b = await st(B);
+  for (const client of [A, B]) {
+    const tags = await client.locator('.player-tag span').allTextContents();
+    const names = await client.locator('#board .name').allTextContents();
+    check('online tags match scoreboard order', tags.length === 2 && tags[0] === 'AlexandraSmith' && tags[1] && tags.join('|') === names.join('|'), tags.join(', '));
+  }
+  check('both clients show the guest character', [a, b].every(s => s.players[1].female && !s.players[0].female));
   check('both are playing, on opposite sides', a.mode === 'playing' && b.mode === 'playing' && a.online.me === 0 && b.online.me === 1 && a.screen === null && b.screen === null, `${a.mode}/${a.screen} ${b.mode}/${b.screen}`);
   await A.evaluate(() => window.__squash.setAutoplay(true));
   await B.evaluate(() => window.__squash.setAutoplay(true));
@@ -100,10 +108,19 @@ try {
   let worstBall = 0, worstGuestOnHost = 0, worstHostOnGuest = 0, samples = 0, liveSamples = 0, disagree = 0;
   const gaps = [], pgaps = [];
   const until = Date.now() + SECONDS * 1000;
+  let sittingOut = false;
   while (Date.now() < until) {
     await sleep(250);
     [a, b] = await Promise.all([st(A), st(B)]);
     if (a.phase === 'none' || b.phase === 'none') break;
+    // A rally can outlast the test. Let a return go to exercise scoring on both clients.
+    if (!sittingOut && until - Date.now() < 9000 && a.phase === 'live' && !a.score.some(Boolean) && !a.history.length) {
+      await B.evaluate(() => window.__squash.setAutoplay(false));
+      sittingOut = true;
+    } else if (sittingOut && b.phase !== 'live') {
+      await B.evaluate(() => window.__squash.setAutoplay(true));
+      sittingOut = false;
+    }
     samples++;
     if (a.score[0] !== b.score[0] || a.score[1] !== b.score[1]) disagree++;
     if (a.phase === 'live' && b.phase === 'live') {

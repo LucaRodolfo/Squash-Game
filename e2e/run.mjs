@@ -25,6 +25,11 @@ await page.waitForFunction(() => window.__squash && window.__squash.ready, null,
 await page.waitForTimeout(500);
 
 // menus
+await page.waitForSelector('#loading', { state: 'detached' });
+if ((await state()).screen !== 'title' || await page.locator('#bagel-zero').textContent()) fail('3D title failed to load');
+await snap('09-title');
+await page.click('#scr-title button');
+if ((await state()).screen !== 'menu') fail('Start did not open the main menu');
 await page.click('text=How to play');
 await page.waitForTimeout(150);
 await snap('10-howto');

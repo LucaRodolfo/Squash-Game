@@ -68,9 +68,29 @@ try {
   check('no Quit button on the web', (await page.locator('[data-act="quit"]').count()) === 0);
   check('fullscreen setting starts off', s.settings.fullscreen === false);
   check('every asset path is relative', await page.evaluate(() => [...document.querySelectorAll('script[src],link[href]')].every((e) => { const v = e.getAttribute('src') ?? e.getAttribute('href'); return v.startsWith('./') || v.startsWith('data:'); })));
+  check('title comes before the menu', (await state()).screen === 'title');
+  await page.screenshot({ path: path.join(shots, 'title-900.png') });
+  await page.setViewportSize({ width: 1440, height: 810 });
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(shots, 'title-1440.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(shots, 'title-390.png') });
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.keyboard.press('Enter');
+  check('start key only opens the menu', (await state()).screen === 'menu');
+  await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(shots, '71-web-menu-900.png') });
+  for (const [width, height] of [[1440, 810], [390, 844], [900, 600]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(250);
+    check('menu fits ' + width, await page.locator('#scr-menu').evaluate(e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight));
+    await page.screenshot({ path: path.join(shots, 'menu-' + width + '.png') });
+  }
 
   // ---- sound: locked until a real click or key press
+  await page.reload();
+  await page.waitForFunction(() => window.__squash?.ready && !document.getElementById('loading'));
   await page.evaluate(() => {
     const pad = { connected: true, mapping: 'standard', id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD)', buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), axes: [0, 0, 0, 0] };
     window.__pad = pad;
@@ -80,6 +100,7 @@ try {
   await padTap(13);
   s = await state();
   check('controller wakes up and takes over', s.padMode === true);
+  check('first controller press opens the menu', s.screen === 'menu');
   await sleep(3400);
   s = await state();
   const toast = await page.evaluate(() => document.getElementById('toast').textContent);
@@ -88,6 +109,14 @@ try {
   await sleep(200);
   s = await state();
   check('sound is running after a click', s.soundRunning === true);
+  await page.click('#scr-menu [data-go="setup"]');
+  await page.click('#scr-setup [data-character="female"]');
+  check('female character selected', (await state()).settings.female === true);
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(shots, 'setup-900.png') });
+  await page.click('#scr-setup [data-go="menu"]');
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: path.join(shots, 'female-menu.png') });
 
   // ---- play, at two window sizes
   await page.evaluate(() => { window.__squash.set('voice', false); window.__squash.set('volume', 0); window.__squash.start('medium', 3); });
