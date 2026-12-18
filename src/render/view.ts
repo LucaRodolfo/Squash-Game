@@ -103,6 +103,9 @@ export interface AimView {
   mode: 'drive' | 'drop' | 'lob';
 }
 
+// scratch colours for the ball trail, so drawing it makes no garbage
+const TRAIL_SLOW = new THREE.Color(), TRAIL_FAST = new THREE.Color(), TRAIL_C = new THREE.Color();
+
 export class View {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
@@ -117,6 +120,40 @@ export class View {
   private trailPos: { x: number; y: number; z: number; heat: number }[] = [];
   private fx: { mesh: THREE.Mesh; life: number; max: number; grow: number; face: boolean }[] = [];
   private marks: Mark[] = [];
+  /**
+   * Materials for the hit flashes and bounce marks are reused, never thrown away. Disposing the
+   * last one also discards its compiled shader, which then has to be rebuilt on the next hit: a
+   * small hitch on every single shot.
+   */
+  private fxMats: THREE.MeshBasicMaterial[] = [];
+  private markMats: THREE.MeshBasicMaterial[] = [];
+  private fxMat(col: THREE.Color | number): THREE.MeshBasicMaterial {
+    const m = this.fxMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false });
+    m.color.set(col);
+    m.opacity = 1;
+    m.userData.peak = undefined;
+    return m;
+  }
+  private markMat(col: number): THREE.MeshBasicMaterial {
+    const m = this.markMats.pop() ?? new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    m.color.set(col);
+    m.opacity = 0.75;
+    return m;
+  }
+  /** Build every shader the match will need now, behind the loading screen, not at the first hit. */
+  private warmUp(): void {
+    const g = new THREE.CircleGeometry(0.01, 3);
+    const temps = [new THREE.Mesh(g, this.fxMat(0xffffff)), new THREE.Mesh(g, this.markMat(0xffffff))];
+    for (const t of temps) this.scene.add(t);
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+    try { this.renderer.compile(this.scene, this.camera); } catch { /* it will compile on first use instead */ }
+    for (const o of hidden) o.visible = false;
+    for (const t of temps) this.scene.remove(t);
+    this.fxMats.push(temps[0].material as THREE.MeshBasicMaterial);
+    this.markMats.push(temps[1].material as THREE.MeshBasicMaterial);
+    g.dispose();
+  }
   private reticle: THREE.Group;
   private aimLine: THREE.Line;
   private pathLine: THREE.Mesh;
@@ -135,7 +172,10 @@ export class View {
 
   /** onLoad: progress of the player model download, 0..1, or null when its size is not known. */
   constructor(canvas: HTMLCanvasElement, onLoad?: (fraction: number | null) => void) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+    // high-performance: on a machine with two graphics chips, ask for the fast one
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    // asking the driver whether every shader compiled stalls the frame
+    this.renderer.debug.checkShaderErrors = false;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap; // crisp-edged shadows suit the cel look
@@ -251,6 +291,7 @@ export class View {
     }
 
     this.resize();
+    this.warmUp();
   }
 
   private buildCourt(): void {
@@ -353,13 +394,41 @@ export class View {
     c.left = -5.5; c.right = 5.5; c.top = 8; c.bottom = -8; c.near = 1; c.far = 30;
     key.shadow.bias = -0.0006;
     this.scene.add(key, key.target);
+    this.keyLight = key;
   }
+
+  /** 1 = full sharpness. Lowered automatically on a machine that cannot keep up. */
+  resScale = 1;
+  private slowFor = 0;
+  private frameAvg = 0;
+  /**
+   * Call once a frame with the real time since the last one. If the picture stays below about
+   * 45 frames a second for a couple of seconds, draw fewer pixels (and a smaller shadow map):
+   * a slightly softer image is far better than a slow game. It never goes back up by itself,
+   * so the sharpness cannot flicker up and down.
+   */
+  adapt(dt: number): void {
+    if (dt <= 0 || dt >= 0.05) return; // a hidden tab or a one-off stall says nothing about speed
+    this.frameAvg = this.frameAvg === 0 ? dt : this.frameAvg + (dt - this.frameAvg) * 0.05;
+    this.slowFor = this.frameAvg > 0.022 ? this.slowFor + dt : 0;
+    if (this.slowFor < 2 || this.resScale <= 0.5) return;
+    this.slowFor = 0;
+    this.frameAvg = 0;
+    this.resScale = Math.max(0.5, this.resScale * 0.8);
+    if (this.resScale < 0.7 && this.keyLight && this.keyLight.shadow.mapSize.x > 1024) {
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.map?.dispose();
+      this.keyLight.shadow.map = null;
+    }
+    this.resize();
+  }
+  private keyLight: THREE.DirectionalLight | null = null;
 
   resize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
     // the pixel ratio changes with browser zoom and when the window moves to another monitor
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * this.resScale);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // keep the whole width of the court in view on narrow windows
@@ -370,7 +439,8 @@ export class View {
   /** A fading ring where the ball struck a surface. */
   addMark(surface: string, p: V3, speed: number, tin: boolean): void {
     const size = 0.05 + Math.min(0.1, speed * 0.004);
-    const mat = new THREE.MeshBasicMaterial({ color: tin ? 0xff3b30 : 0xf2f6ff, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide });
+    if (!['floor', 'front', 'back', 'left', 'right'].includes(surface)) return;
+    const mat = this.markMat(tin ? 0xff3b30 : 0xf2f6ff);
     const m = new THREE.Mesh(new THREE.RingGeometry(size * 0.55, size, 20), mat);
     m.position.set(p.x, p.y, p.z);
     if (surface === 'floor') { m.rotation.x = -Math.PI / 2; m.position.y = EPS * 2; }
@@ -388,7 +458,7 @@ export class View {
     const heat = Math.min(1, Math.max(0, (speed - 12) / (LOOK.trailHotSpeed - 12)));
     const colour = new THREE.Color(LOOK.trailSlow).lerp(new THREE.Color(LOOK.trailFast), heat);
     const add = (geo: THREE.BufferGeometry, col: THREE.Color | number, life: number, grow: number, face: boolean): THREE.Mesh => {
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
+      const m = new THREE.Mesh(geo, this.fxMat(col));
       m.renderOrder = 6;
       this.scene.add(m);
       this.fx.push({ mesh: m, life, max: life, grow, face });
@@ -492,7 +562,7 @@ export class View {
         const pos = g.getAttribute('position') as THREE.BufferAttribute;
         const col = g.getAttribute('color') as THREE.BufferAttribute;
         const cam = this.camera.position;
-        const slow = new THREE.Color(LOOK.trailSlow), fast = new THREE.Color(LOOK.trailFast), c = new THREE.Color();
+        const slow = TRAIL_SLOW.set(LOOK.trailSlow), fast = TRAIL_FAST.set(LOOK.trailFast), c = TRAIL_C;
         let sx = 0, sy = 1, sz = 0;
         for (let i = 0; i < n; i++) {
           const p = this.trailPos[i];
@@ -529,7 +599,7 @@ export class View {
       if (f.life <= 0) {
         this.scene.remove(f.mesh);
         f.mesh.geometry.dispose();
-        (f.mesh.material as THREE.Material).dispose();
+        this.fxMats.push(fm);
         this.fx.splice(i, 1);
       }
     }
@@ -542,7 +612,7 @@ export class View {
       if (mk.life <= 0) {
         this.scene.remove(mk.mesh);
         mk.mesh.geometry.dispose();
-        (mk.mesh.material as THREE.Material).dispose();
+        this.markMats.push(mk.mesh.material as THREE.MeshBasicMaterial);
         this.marks.splice(i, 1);
       }
     }
@@ -621,6 +691,12 @@ export class View {
     const a = this.t * 0.12;
     this.camera.position.set(Math.sin(a) * 2.2, 3.4 + Math.sin(a * 0.7) * 0.4, COURT.L + 4.2);
     this.camera.lookAt(0, 1.7, 3);
+  }
+
+  /** Where the ball is drawn right now, as one number that changes whenever it moves. */
+  ballDrawn(): number {
+    const p = this.ball.position;
+    return p.x * 7.13 + p.y * 3.71 + p.z;
   }
 
   render(): void {

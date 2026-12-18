@@ -97,9 +97,9 @@ try {
   const t0 = s.time;
   await sleep(500);
   check('the game is running', (await state()).time > t0);
-  const fit = () => page.evaluate(() => { const c = document.getElementById('game'); const r = c.getBoundingClientRect(); return { w: r.width, h: r.height, iw: innerWidth, ih: innerHeight, bw: c.width, bh: c.height, dpr: devicePixelRatio, sx: document.documentElement.scrollWidth, sy: document.documentElement.scrollHeight }; });
+  const fit = () => page.evaluate(() => { const c = document.getElementById('game'); const r = c.getBoundingClientRect(); return { w: r.width, h: r.height, iw: innerWidth, ih: innerHeight, bw: c.width, bh: c.height, dpr: devicePixelRatio, rs: window.__squash.renderInfo().resScale, sx: document.documentElement.scrollWidth, sy: document.documentElement.scrollHeight }; });
   let f = await fit();
-  check('canvas fills a 900x600 window', f.w === 900 && f.h === 600 && f.bw === Math.round(900 * Math.min(f.dpr, 2)) && f.sx <= 900 && f.sy <= 600, JSON.stringify(f));
+  check('canvas fills a 900x600 window', f.w === 900 && f.h === 600 && Math.abs(f.bw - 900 * Math.min(f.dpr, 2) * f.rs) <= 1 && f.sx <= 900 && f.sy <= 600, JSON.stringify(f));
   await page.screenshot({ path: path.join(shots, '72-web-play-900.png') });
   // the longest prompt line: PlayStation names, in a small window
   await page.evaluate(() => { window.__pad.id = 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'; });
@@ -112,7 +112,7 @@ try {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await sleep(300);
   f = await fit();
-  check('canvas follows the window to 1920x1080', f.w === 1920 && f.h === 1080 && f.bw === Math.round(1920 * Math.min(f.dpr, 2)), JSON.stringify(f));
+  check('canvas follows the window to 1920x1080', f.w === 1920 && f.h === 1080 && Math.abs(f.bw - 1920 * Math.min(f.dpr, 2) * f.rs) <= 1, JSON.stringify(f));
   await page.screenshot({ path: path.join(shots, '73-web-play-1920.png') });
   await page.setViewportSize({ width: 1280, height: 720 });
 

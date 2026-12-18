@@ -4,6 +4,9 @@ const path = require('path');
 // a controller button is not a "user gesture" to the browser: let sound start without a click or key press
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
+// on a machine with two graphics chips, use the fast one
+app.commandLine.appendSwitch('force_high_performance_gpu');
+
 const HIDDEN = !!process.env.SQUASH_HIDDEN;
 if (HIDDEN) {
   // keep drawing even though nothing of the window can be seen

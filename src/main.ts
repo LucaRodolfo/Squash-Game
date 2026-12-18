@@ -447,6 +447,7 @@ function startMatch(): void {
   acc = 0;
   qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false;
   aim.holding = false;
+  before.valid = false;
   lastHumanShot = null;
   view.landingPoint = null;
   mode = 'playing';
@@ -624,8 +625,46 @@ function hints(): void {
   }
 }
 
+// ------------------------------------------------------------------ smooth drawing
+/**
+ * The simulation moves in fixed steps (240 a second, fewer at a slower game speed), which never
+ * line up exactly with the screen's refresh. Drawing the latest step as it is makes the ball and
+ * players stand still on some frames and jump on others. Instead each frame draws a blend of the
+ * last two steps, as far along as the time that has actually passed.
+ */
+const before = { ball: { x: 0, y: 0, z: 0 }, players: [{ x: 0, z: 0 }, { x: 0, z: 0 }], valid: false };
+function rememberStep(s: Sim): void {
+  before.ball.x = s.ball.p.x; before.ball.y = s.ball.p.y; before.ball.z = s.ball.p.z;
+  for (const i of [0, 1]) { before.players[i].x = s.players[i].x; before.players[i].z = s.players[i].z; }
+  before.valid = true;
+}
+const held = { ball: { x: 0, y: 0, z: 0 }, players: [{ x: 0, z: 0 }, { x: 0, z: 0 }] };
+/** Draw the frame with positions blended between the previous step and the current one. */
+function drawBlended(s: Sim, alpha: number, draw: () => void): void {
+  const b = s.ball.p;
+  held.ball.x = b.x; held.ball.y = b.y; held.ball.z = b.z;
+  for (const i of [0, 1]) { held.players[i].x = s.players[i].x; held.players[i].z = s.players[i].z; }
+  if (before.valid && alpha < 1) {
+    // a jump (new rally, players sent to their boxes) is not something to glide through
+    if (Math.hypot(b.x - before.ball.x, b.y - before.ball.y, b.z - before.ball.z) < 0.6) {
+      b.x = before.ball.x + (b.x - before.ball.x) * alpha;
+      b.y = before.ball.y + (b.y - before.ball.y) * alpha;
+      b.z = before.ball.z + (b.z - before.ball.z) * alpha;
+    }
+    for (const i of [0, 1]) {
+      const p = s.players[i], q = before.players[i];
+      if (Math.hypot(p.x - q.x, p.z - q.z) < 0.3) { p.x = q.x + (p.x - q.x) * alpha; p.z = q.z + (p.z - q.z) * alpha; }
+    }
+  }
+  try { draw(); } finally {
+    b.x = held.ball.x; b.y = held.ball.y; b.z = held.ball.z;
+    for (const i of [0, 1]) { s.players[i].x = held.players[i].x; s.players[i].z = held.players[i].z; }
+  }
+}
+
 // ------------------------------------------------------------------ main loop
 let last = performance.now();
+let prevFrame = last;
 let squeakCool = 0;
 const prevVel = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
 
@@ -633,6 +672,8 @@ function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   ui.tick(dt);
+  if (loaderDone && !document.hidden) view.adapt((now - prevFrame) / 1000);
+  prevFrame = now;
   if (!loaderDone && view.modelStatus !== 'loading') loadFinished();
   input.poll();
   handlePad(dt);
@@ -672,16 +713,18 @@ function frame(now: number): void {
         }
       }
       const wasInterval = sim.phase === 'interval';
+      rememberStep(sim);
       sim.step([h, (ai as AIController).think(sim)]);
       for (const e of sim.drainEvents()) handle(e);
       if (wasInterval && sim.phase !== 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
     }
-    if (acc > DT * maxSteps) acc = 0;
+    if (acc > DT * maxSteps) { acc = 0; before.valid = false; }
     if (sim.phase === 'interval') ui.intervalClock(sim.intervalTimer);
     if (sim.phase !== 'live' && !(sim.phase === 'preServe' && sim.server === HUMAN)) aim.holding = false;
     hints();
     runQte(dt);
-    showFlight();
+    // the flight line only changes when the simulation has moved on
+    if (steps > 0 || aim.holding) showFlight();
     ui.endurance(sim);
 
     // shoe squeaks on sharp changes of direction
@@ -698,7 +741,8 @@ function frame(now: number): void {
       const pl = sim.players[HUMAN];
       av = { origin: { x: pl.x, y: 1.15, z: pl.z }, point: a.p, surface: a.surface, mode: shotMode() as AimView['mode'] };
     }
-    view.update(sim, dt * settings.pace, HUMAN, av, !autoplay && sim.phase === 'live');
+    const s = sim;
+    drawBlended(s, clamp(acc / DT, 0, 1), () => view.update(s, dt * settings.pace, HUMAN, av, !autoplay && s.phase === 'live'));
   } else if (sim) {
     view.update(sim, 0, HUMAN, null, false);
   } else {
@@ -719,6 +763,10 @@ window.__squash = {
   },
   setAutoplay: (on: boolean) => { autoplay = on ? new AIController(0, DIFFICULTY.medium, 4242) : null; },
   setTimeScale: (n: number) => { timeScale = n; },
+  /** Where the ball was drawn in the last frame. */
+  ballDrawn: () => view.ballDrawn(),
+  /** What the last frame cost to draw. */
+  renderInfo: () => ({ ...view.renderer.info.render, geometries: view.renderer.info.memory.geometries, textures: view.renderer.info.memory.textures, dpr: view.renderer.getPixelRatio(), resScale: view.resScale, size: [canvas.width, canvas.height] }),
   /** Inspection camera (null restores the match camera). */
   camera: (c: { pos: [number, number, number]; look: [number, number, number] } | null) => { view.debugCamera = c; },
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => { settings[key] = value; ui.syncSettings(); applySettings(); },

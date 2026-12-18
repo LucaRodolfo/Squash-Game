@@ -105,6 +105,7 @@ export class UI {
   screen: ScreenName | null = 'menu';
   private bannerTimer = 0;
   private toastTimer = 0;
+  private enduranceShown = ['', ''];
   private settingsReturn: ScreenName = 'menu';
   /** A controller is the device in use, so prompts name its buttons. */
   private pad = false;
@@ -411,6 +412,10 @@ export class UI {
     for (const i of [0, 1] as const) {
       const p = sim.players[i];
       // the track is drawn to scale, so a bigger bar really is longer
+      // only touch the page when the picture would change: this runs every frame
+      const key = `${p.enduranceMax}|${Math.round((p.endurance / p.enduranceMax) * 500)}`;
+      if (this.enduranceShown[i] === key) continue;
+      this.enduranceShown[i] = key;
       el('et' + i).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
       const bar = el('e' + i);
       bar.style.width = `${(p.endurance / p.enduranceMax) * 100}%`;
