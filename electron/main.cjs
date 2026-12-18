@@ -19,7 +19,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 540,
     backgroundColor: '#0b0d12',
-    title: 'Squash',
+    title: 'Bageled',
     autoHideMenuBar: true,
     // automated runs can keep the window off the visible screen (it still renders at full speed)
     show: !HIDDEN,

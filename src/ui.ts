@@ -129,7 +129,7 @@ export class UI {
 </div>
 
 <div class="screen" id="scr-menu"><div class="panel">
-  <h1 class="title">SQU<span>A</span>SH</h1>
+  <h1 class="title">BAG<span>E</span>LED</h1>
   <p class="tag">Singles, played to the World Squash rules</p>
   <div class="menu">
     <button class="primary" data-go="setup">Play match</button>

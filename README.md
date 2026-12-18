@@ -1,4 +1,4 @@
-# Squash
+# Bageled
 
 A 3D single-player squash game for the desktop, played to the World Squash Singles Rules 2025
 on a court built to the WSF court specification.
