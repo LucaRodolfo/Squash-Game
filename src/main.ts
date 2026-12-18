@@ -280,13 +280,13 @@ function shotMode(): ShotType {
   return input.dropHeld() ? 'drop' : input.lobHeld() ? 'lob' : 'drive';
 }
 
-function beginAim(mouse = false): void {
+function beginAim(mode = settings.aimMode): void {
   if (!playable() || !sim || tutorial?.settings) return;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN;
   if (sim.phase !== 'live' && !serving) return;
   aim.holding = true;
   aim.dx = aim.dy = 0;
-  const swipe = tutorial && !tutorial.match ? tutorial.swipe : mouse && settings.aimMode === 'swipe';
+  const swipe = tutorial && !tutorial.match ? tutorial.swipe : mode === 'swipe';
   aim.swipe = !serving && swipe ? readSwipe(0, 0) : null;
   if (lock.live) lock.aimed = true; // a click during a lunge takes over from the lock-on
   // Serve from either box with the crosshair at the centre of the front wall.
@@ -336,7 +336,7 @@ function pauseOrBack(): void {
 function lungePress(): void {
   if (qte.active && aim.holding) qtePress(); else { qLunge = true; lock.wantLunge = true; }
 }
-/** Shift / left trigger going down while the racket is ready: line up a rail. */
+/** Shift / right trigger going down while the racket is ready: line up a rail. */
 function shufflePress(): void {
   qShuffle = true; // retain a quick tap even if released before the next simulation step
   if (aim.holding && sim && sim.phase === 'live') railAim();
@@ -383,18 +383,18 @@ function handlePad(dt: number): void {
     if (pad.pressed.has('a')) qSkip = true;
     return;
   }
-  if (pad.pressed.has('rt')) beginAim();
-  if (pad.released.has('rt')) releaseAim();
+  if (pad.pressed.has('lt')) beginAim();
+  // Keep the last deliberate flick through spring-back, including a flick on release.
+  if (aim.holding && aim.swipe && Math.hypot(pad.rx, pad.ry) >= 0.35) {
+    aim.swipe = readSwipe(pad.rx * 80, pad.ry * 80);
+  }
+  if (pad.released.has('lt')) releaseAim();
   if (pad.pressed.has('a')) lungePress();
-  if (pad.pressed.has('lt')) shufflePress();
+  if (pad.pressed.has('rt')) shufflePress();
   if (pad.pressed.has('y')) qLet = true;
   if (pad.pressed.has('lb') || pad.pressed.has('rb')) qBox = true;
-  // right stick steers the aimpoint; it stays where it is left when the stick is let go
-  if (aim.holding && (pad.rx !== 0 || pad.ry !== 0)) {
-    if (aim.swipe) {
-      aim.swipe = readSwipe(pad.rx * 80, pad.ry * 80);
-      return;
-    }
+  // Precision aiming and serves use continuous stick steering.
+  if (aim.holding && !aim.swipe && (pad.rx !== 0 || pad.ry !== 0)) {
     aim.centred = false;
     const k = settings.sensitivity * dt;
     // gentle near the centre for fine placement, full speed at the rim
@@ -480,7 +480,7 @@ document.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !playable()) return;
   if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
   if (document.pointerLockElement !== canvas) lockPointer();
-  beginAim(true);
+  beginAim();
 });
 document.addEventListener('mouseup', (e) => {
   if (e.button === 0) releaseAim();
@@ -1005,7 +1005,7 @@ function hints(): void {
       if (input.usingPad) {
         const n = PAD_NAMES[input.padKind];
         const box = sim.boxChoice ? ` &nbsp;·&nbsp; <kbd>${n.lb}</kbd> / <kbd>${n.rb}</kbd> switch box` : '';
-        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>${n.rt}</kbd>, aim above the service line with the <kbd>Right stick</kbd>, release &nbsp;·&nbsp; <kbd>${n.x}</kbd> short &nbsp;·&nbsp; <kbd>${n.b}</kbd> lob${box}`);
+        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>${n.lt}</kbd>, aim above the service line with the <kbd>Right stick</kbd>, release &nbsp;·&nbsp; <kbd>${n.x}</kbd> short &nbsp;·&nbsp; <kbd>${n.b}</kbd> lob${box}`);
       } else {
         const box = sim.boxChoice ? ' &nbsp;·&nbsp; <kbd>Tab</kbd> switch box' : '';
         ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>Left click</kbd>, aim above the service line, release &nbsp;·&nbsp; <kbd>Q</kbd> short &nbsp;·&nbsp; <kbd>E</kbd> lob${box}`);
@@ -1234,8 +1234,8 @@ window.__squash = {
   /** Inspection camera (null restores the match camera). */
   camera: (c: { pos: [number, number, number]; look: [number, number, number] } | null) => { view.debugCamera = c; },
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => { settings[key] = value; ui.syncSettings(); applySettings(); },
-  /** Ready the racket, as holding the left mouse button does. */
-  hold: () => beginAim(),
+  /** Ready the racket for scripted aimAt calls. */
+  hold: () => beginAim('precision'),
   /** Point the aim at a wall point. */
   aimAt: (x: number, y: number, z: number) => {
     if (!sim) return;

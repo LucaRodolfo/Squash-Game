@@ -43,16 +43,16 @@ check('first touch switches prompts to the controller', s.padMode === true);
 const toast = await page.evaluate(() => { const t = document.getElementById('toast'); return t.classList.contains('on') ? t.textContent : null; });
 check('a toast says the controller connected', toast === 'Controller connected', String(toast));
 check('first touch only highlights', s.screen === 'menu' && (await focus()) === 'Play vs AI', String(await focus()));
-await tap('down');
+await tap('down'); await tap('down');
 check('D-pad moves the highlight', (await focus()) === 'How to play', String(await focus()));
-await tap('up');
+await tap('up'); await tap('up');
 await tap('a');
 check('A opens the setup screen', (await state()).screen === 'setup');
 check('setup highlights Start match', (await focus()) === 'Start match', String(await focus()));
 await tap('b');
 check('B goes back', (await state()).screen === 'menu');
 // a slider moves with left/right
-await tap('down'); await tap('down'); await tap('a');
+await tap('down'); await tap('down'); await tap('down'); await tap('a');
 check('A opens settings', (await state()).screen === 'settings');
 const sliderMoved = await page.evaluate(async () => {
   const e = document.getElementById('set-sens');
@@ -84,16 +84,16 @@ await axes([1, 0, 0, 0]); await sleep(350);
 let mid = (await state()).players[0];
 check('left stick moves the player', mid.x > before.x + 0.05 || mid.speed > 0.5, `x ${before.x.toFixed(2)} -> ${mid.x.toFixed(2)}`);
 await axes([0, 0, 0, 0]);
-await down('lt'); await sleep(200);
-check('LT shuffles', (await state()).players[0].shuffling === true);
-await up('lt'); await sleep(100);
+await down('rt'); await sleep(200);
+check('RT shuffles', (await state()).players[0].shuffling === true);
+await up('rt'); await sleep(100);
 
-// ---- serve, if it is ours: hold RT, steer, A on the bar, X held = short serve
+// ---- serve, if it is ours: hold LT, steer, A on the bar, X held = short serve
 s = await state();
 if (s.phase === 'preServe' && s.server === 0) {
-  await down('rt'); await sleep(120);
+  await down('lt'); await sleep(120);
   s = await state();
-  check('RT readies the racket', s.aim.holding === true && s.qte.active === true);
+  check('LT readies the racket', s.aim.holding === true && s.qte.active === true);
   const y0 = s.aim.yaw, h0 = s.aim.h;
   await axes([0, 0, 0.9, -0.9]); await sleep(300);
   await axes([0, 0, 0, 0]); await sleep(120);
@@ -107,40 +107,58 @@ if (s.phase === 'preServe' && s.server === 0) {
   check('A stops the serve timing bar', s.qte.result !== null, String(s.qte.result));
   check('A on the bar does not lunge', !s.players[0].lunging);
   await down('x'); await sleep(90);
-  await up('rt'); await sleep(250);
+  await up('lt'); await sleep(250);
   await up('x');
   s = await state();
-  check('releasing RT swings', s.aim.holding === false && s.phase !== 'preServe', s.phase);
+  check('releasing LT swings', s.aim.holding === false && s.phase !== 'preServe', s.phase);
   check('the serve was struck', s.lastHumanShot === 'serve', String(s.lastHumanShot));
 } else {
-  // the opponent serves: RT still readies the racket once the ball is live
+  await page.evaluate(() => window.__squash.set('aimMode', 'precision'));
+  // the opponent serves: LT still readies the racket once the ball is live
   await page.waitForFunction(() => window.__squash.state().phase === 'live', null, { timeout: 15000 });
-  await down('rt'); await sleep(120);
+  await down('lt'); await sleep(120);
   s = await state();
-  check('RT readies the racket', s.aim.holding === true);
+  check('LT readies the racket', s.aim.holding === true);
   const y0 = s.aim.yaw;
   await axes([0, 0, 0.9, 0]); await sleep(250); await axes([0, 0, 0, 0]);
   check('right stick steers the aim', (await state()).aim.yaw > y0 + 0.1);
-  await up('rt'); await sleep(100);
-  check('releasing RT lets go', (await state()).aim.holding === false);
+  await up('lt'); await sleep(100);
+  check('releasing LT lets go', (await state()).aim.holding === false);
 }
 
-// ---- X and B choose the shot while RT is held (shown in the hint during a rally)
+// ---- X and B choose the shot while LT is held (shown in the hint during a rally)
 await page.waitForFunction(() => window.__squash.state().phase === 'live' && window.__squash.state().screen === null, null, { timeout: 30000 });
+await page.evaluate(() => { window.__squash.setTimeScale(0.05); window.__squash.set('aimMode', 'swipe'); });
+const ring = () => page.evaluate(() => {
+  const r = document.getElementById('swipe-ring');
+  return r.classList.contains('hidden') ? null : r.dataset.lane + '/' + r.dataset.shot;
+});
+await down('lt'); await sleep(100);
+check('LT starts a straight drive', await ring() === '0/drive');
+for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) {
+  if (!x && !y) continue;
+  await axes([0, 0, x, y]); await sleep(100);
+  await axes([0, 0, 0.21, 0]); await sleep(80);
+  const expected = x + '/' + ['lob', 'drive', 'drop'][y + 1];
+  check('right stick remembers ' + expected, await ring() === expected);
+}
+await axes([0, 0, 0, 0]); await up('lt'); await sleep(100);
+check('release clears the ring', await ring() === null && !(await state()).aim.holding);
+await page.evaluate(() => { window.__squash.setTimeScale(1); window.__squash.set('aimMode', 'precision'); });
 const hint = () => page.evaluate(() => document.getElementById('hint').textContent.trim());
-await down('rt'); await down('x'); await sleep(150);
+await down('lt'); await down('x'); await sleep(150);
 let hs = await state();
-if (hs.phase === 'live') check('RT + X is a drop', (await hint()) === 'Drop', await hint());
+if (hs.phase === 'live') check('LT + X is a drop', (await hint()) === 'Drop', await hint());
 await up('x'); await down('b'); await sleep(150);
 hs = await state();
-if (hs.phase === 'live' && hs.aim.holding) check('RT + B is a lob', (await hint()) === 'Lob', await hint());
-await up('b'); await up('rt'); await sleep(100);
+if (hs.phase === 'live' && hs.aim.holding) check('LT + B is a lob', (await hint()) === 'Lob', await hint());
+await up('b'); await up('lt'); await sleep(100);
 
 // ---- a PlayStation pad: same buttons, its own names on screen
 await page.evaluate(() => { window.__pad.id = 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'; });
 await sleep(120);
 const legend = await page.evaluate(() => document.getElementById('legend').textContent);
-check('PlayStation pad shows its own button names', (await state()).padType === 'ps' && legend.includes('R2') && legend.includes('✕') && !legend.includes('RT'), legend);
+check('PlayStation pad shows its own button names', (await state()).padType === 'ps' && legend.includes('Hold L2') && legend.includes('R2 shuffle') && legend.includes('✕') && !legend.includes('LT'), legend);
 await page.screenshot({ path: path.join(root, 'e2e', 'shots', '64-ps-hud.png') });
 
 // ---- A lunges
@@ -157,7 +175,7 @@ await page.screenshot({ path: path.join(shots, '60-pad-hud.png') });
 await tap('menu');
 await page.screenshot({ path: path.join(shots, '61-pad-pause.png') });
 await tap('down'); await tap('down'); await tap('down'); await tap('a'); // Main menu
-await tap('down'); await tap('a'); // How to play
+await tap('down'); await tap('down'); await tap('a'); // How to play
 await page.screenshot({ path: path.join(shots, '62-pad-howto.png') });
 for (let i = 0; i < 6; i++) await tap('down');
 const scrolled = await page.evaluate(() => document.querySelector('.screen:not(.hidden) .panel').scrollTop);
@@ -166,7 +184,7 @@ await page.screenshot({ path: path.join(shots, '63-pad-howto-scrolled.png') });
 await tap('b'); await tap('a'); await tap('a'); // back, setup, start a new match
 await sleep(300);
 
-// ---- vibration on racket contact: serve with RT until we are the server
+// ---- vibration on racket contact: serve with LT until we are the server
 for (let i = 0; i < 12; i++) {
   await page.evaluate(() => window.__squash.start('medium', 3));
   await sleep(250);
@@ -176,9 +194,9 @@ s = await state();
 if (s.server === 0) {
   await page.evaluate(() => { window.__rumbles.length = 0; });
   await sleep(1200);
-  await down('rt'); await sleep(250);
+  await down('lt'); await sleep(250);
   console.log('     before serve:', JSON.stringify({ phase: (await state()).phase, holding: (await state()).aim.holding, mode: (await state()).mode, screen: (await state()).screen, pad: (await state()).padMode }));
-  await up('rt');
+  await up('lt');
   await page.waitForFunction(() => window.__squash.state().lastHumanShot === 'serve', null, { timeout: 8000 }).catch(() => undefined);
   const rumbles = await page.evaluate(() => window.__rumbles);
   s = await state();
@@ -190,7 +208,7 @@ if (s.server === 0) {
   check('got to serve for the vibration check', false);
 }
 await page.waitForFunction(() => ['live', 'preServe'].includes(window.__squash.state().phase) && window.__squash.state().screen === null, null, { timeout: 30000 });
-await tap('lt'); // keep the pad the device in use
+await tap('rt'); // keep the pad the device in use
 
 // ---- unplugging
 await page.waitForFunction(() => ['live', 'preServe'].includes(window.__squash.state().phase) && window.__squash.state().screen === null, null, { timeout: 20000 });

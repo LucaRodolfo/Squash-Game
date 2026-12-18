@@ -129,12 +129,12 @@ buttons, and switch back when you touch the keyboard or mouse. Both work at the 
 | Input | Action |
 |---|---|
 | Left stick (or D-pad) | Sprint. A light push runs slower |
-| Hold `LT` | Shuffle |
+| Hold `RT` | Shuffle |
 | `A` | Lunge, let go to hit. While serving: stop the timing bar for a power serve |
-| Hold `RT` | Ready the racket and aim. Release to swing |
-| Right stick | Steer the aimpoint while `RT` is held. It stays where you leave it |
-| Hold `X` while releasing `RT` | Drop shot (short serve) |
-| Hold `B` while releasing `RT` | Lob (lob serve) |
+| Hold `LT` | Ready the racket and aim. Release to swing |
+| Right stick | While holding `LT`, flick left/right for rails, up for lobs, down for drops or overhead smashes, or diagonally to pick a side. The last direction stays selected. No flick gives a straight drive. On serves and in precision mode, steer the target |
+| Hold `X` while releasing `LT` | Precision drop shot (short serve) |
+| Hold `B` while releasing `LT` | Precision lob (lob serve) |
 | `Y` | "Let, please" |
 | `LB` or `RB` | Switch service box, when you may choose |
 | `Menu` (Start) | Pause / resume |
@@ -142,7 +142,7 @@ buttons, and switch back when you touch the keyboard or mouse. Both work at the 
 | In menus | D-pad or left stick to move, `A` to select, `B` to go back, left/right to change a slider |
 
 **PlayStation controllers** (DualShock 4, DualSense) use the same binds by position, and the on-screen
-prompts show their names: `✕` lunge, `☐` drop, `○` lob, `△` let, `R2` hit, `L2` shuffle, `L1`/`R1` switch
+prompts show their names: `✕` lunge, `☐` drop, `○` lob, `△` let, `L2` hit, `R2` shuffle, `L1`/`R1` switch
 box, `Options` pause, `Share`/`Create` fullscreen.
 
 The controller buzzes briefly when your racket meets the ball, harder for a harder shot (Chrome and
@@ -210,7 +210,7 @@ top speed. Opponents have endurance too.
 
 **Timed direction change.** During a rally, hold `Shift` and `A` to shuffle left.
 Release `Shift` and switch from `A` to `D` to sprint right with a boost. On a controller,
-release `LT` or `L2` and turn the stick sharply. You can turn up to 180 ms after releasing
+release `RT` or `R2` and turn the stick sharply. You can turn up to 180 ms after releasing
 shuffle or up to 90 ms before it. Your player plants a foot and pushes off. The target
 speed rises by up to 22% and returns to normal over 0.2 seconds. Allow 0.65 seconds between boosts.
 

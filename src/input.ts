@@ -77,8 +77,8 @@ export class InputManager {
   }
 
   // ---- what is held, whichever device it is held on
-  /** Shift, or the left trigger. */
-  shuffleHeld(): boolean { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.pad.held.lt; }
+  /** Shift, or the right trigger. */
+  shuffleHeld(): boolean { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.pad.held.rt; }
   /** Space, or A / Cross. */
   lungeHeld(): boolean { return this.keys.has('Space') || this.pad.held.a; }
   /** Q, or X / Square. */

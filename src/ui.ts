@@ -62,25 +62,25 @@ export const defaultSettings: Settings = {
 const KEY = 'squash-settings-v3';
 
 const LEGEND_KEYS = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge, release to hit &nbsp; <kbd>Hold left click</kbd> aim, release to hit &nbsp; <kbd>Q</kbd> drop &nbsp; <kbd>E</kbd> lob &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
-const legendPad = (kind: PadKind): string => {
+const legendPad = (kind: PadKind, swipe: boolean): string => {
   const n = PAD_NAMES[kind];
-  return `<kbd>Left stick</kbd> sprint &nbsp; <kbd>${n.lt}</kbd> shuffle &nbsp; <kbd>${n.a}</kbd> lunge, release to hit &nbsp; <kbd>Hold ${n.rt}</kbd> + <kbd>Right stick</kbd> aim, release to hit &nbsp; <kbd>${n.x}</kbd> drop &nbsp; <kbd>${n.b}</kbd> lob &nbsp; <kbd>${n.y}</kbd> let &nbsp; <kbd>${n.menu}</kbd> pause`;
+  return `<kbd>Left stick</kbd> sprint &nbsp; <kbd>${n.rt}</kbd> shuffle &nbsp; <kbd>${n.a}</kbd> lunge, release to hit &nbsp; <kbd>Hold ${n.lt}</kbd> + <kbd>Right stick</kbd> ${swipe ? 'flick to select, release to hit &nbsp; Left/right rail, up lob, down drop / smash' : `aim, release to hit &nbsp; <kbd>${n.x}</kbd> drop &nbsp; <kbd>${n.b}</kbd> lob`} &nbsp; <kbd>${n.y}</kbd> let &nbsp; <kbd>${n.menu}</kbd> pause`;
 };
 /** The controller section of How to play, with the buttons named as they are on that pad. */
 const howtoPad = (kind: PadKind): string => {
   const n = PAD_NAMES[kind];
   const other = kind === 'xbox'
-    ? `PlayStation controllers work the same way: <kbd>✕</kbd> lunge, <kbd>☐</kbd> drop, <kbd>○</kbd> lob, <kbd>R2</kbd> hit, <kbd>L2</kbd> shuffle. Press a button on one and these prompts switch to its names.`
-    : `Xbox controllers work the same way: <kbd>A</kbd> lunge, <kbd>X</kbd> drop, <kbd>B</kbd> lob, <kbd>RT</kbd> hit, <kbd>LT</kbd> shuffle.`;
+    ? `PlayStation controllers work the same way: <kbd>✕</kbd> lunge, <kbd>☐</kbd> drop, <kbd>○</kbd> lob, <kbd>L2</kbd> hit, <kbd>R2</kbd> shuffle. Press a button on one and these prompts switch to its names.`
+    : `Xbox controllers work the same way: <kbd>A</kbd> lunge, <kbd>X</kbd> drop, <kbd>B</kbd> lob, <kbd>LT</kbd> hit, <kbd>RT</kbd> shuffle.`;
   return `
   <h3>${kind === 'ps' ? 'PlayStation controller' : 'Xbox controller'}</h3>
   <div class="grid">
     <span><kbd>Left stick</kbd></span><span>Sprint (push gently to run slower)</span>
-    <span>hold <kbd>${n.lt}</kbd></span><span>Shuffle</span>
-    <span>release <kbd>${n.lt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
+    <span>hold <kbd>${n.rt}</kbd></span><span>Shuffle</span>
+    <span>release <kbd>${n.rt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
     <span><kbd>${n.a}</kbd></span><span>Lunge, let go to hit. On a serve: stop the timing bar</span>
-    <span>hold <kbd>${n.rt}</kbd></span><span>Ready the racket; steer the aimpoint with the <kbd>Right stick</kbd>; release <kbd>${n.rt}</kbd> to swing</span>
-    <span>hold <kbd>${n.x}</kbd> &nbsp; <kbd>${n.b}</kbd></span><span>Drop &nbsp;/&nbsp; lob, held as you release <kbd>${n.rt}</kbd></span>
+    <span>hold <kbd>${n.lt}</kbd></span><span>Flick the <kbd>Right stick</kbd> in any of eight directions or leave it centred for a straight drive. Flick again to change your shot. For serves and precision aiming, steer the target instead. Release <kbd>${n.lt}</kbd> to swing</span>
+    <span>hold <kbd>${n.x}</kbd> &nbsp; <kbd>${n.b}</kbd></span><span>Precision and serves only. Drop &nbsp;/&nbsp; lob, held as you release <kbd>${n.lt}</kbd></span>
     <span><kbd>${n.y}</kbd></span><span>"Let, please"</span>
     <span><kbd>${n.lb}</kbd> &nbsp; <kbd>${n.rb}</kbd></span><span>Switch service box</span>
     <span><kbd>${n.menu}</kbd> &nbsp; <kbd>${n.view}</kbd></span><span>Pause &nbsp;/&nbsp; fullscreen</span>
@@ -264,7 +264,7 @@ export class UI {
         <button class="card" data-len="5"><b>Best of 5</b><small>First to 3 games</small></button>
       </div>
       ${aimingChoice}
-      <small class="note swipe-guide">Hold left click, swipe, then release. Left or right picks a rail. Swipe up to lob or down to drop. Down smashes overhead balls.</small>
+      <small class="note swipe-guide">Hold left click and swipe, or hold LT/L2 and flick the right stick. Release to hit. Left or right picks a rail. Swipe up to lob or down to drop. Down smashes overhead balls.</small>
     </div>
   </div>
   <div class="row end"><button data-go="menu">Back</button><button class="primary" data-act="start">Start match</button></div>
@@ -630,7 +630,7 @@ export class UI {
     const n = PAD_NAMES[this.padKind];
     const controls: Record<string, string> = this.pad ? {
       pause: n.menu, move: 'the left stick', forward: 'Push forward', left: 'left', right: 'push right',
-      stepRight: 'the left stick', shuffle: n.lt, aim: n.rt, pointer: 'right stick',
+      stepRight: 'the left stick', shuffle: n.rt, aim: n.lt, pointer: 'right stick',
       swipe: 'push the right stick', action: n.a, drop: n.x, lob: n.b, let: n.y,
     } : {
       pause: 'Esc', move: 'WASD', forward: 'Hold W', left: 'A', right: 'press D', stepRight: 'D',
@@ -644,7 +644,7 @@ export class UI {
   /** Switch the on-screen prompts between keyboard/mouse and controller. */
   private updateLegend(pad: boolean, kind: PadKind): void {
     const swipe = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge &nbsp; <kbd>Hold left click</kbd> swipe, release to hit &nbsp; <kbd>← →</kbd> rail &nbsp; <kbd>↑</kbd> lob &nbsp; <kbd>↓</kbd> drop / smash &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
-    el('legend').innerHTML = pad ? legendPad(kind) : this.settings.aimMode === 'swipe' ? swipe : LEGEND_KEYS;
+    el('legend').innerHTML = pad ? legendPad(kind, this.settings.aimMode === 'swipe') : this.settings.aimMode === 'swipe' ? swipe : LEGEND_KEYS;
   }
 
   setDevice(pad: boolean, kind: PadKind = this.padKind): void {
