@@ -30,3 +30,6 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+
+# Cloudflare deploy output
+.cloudflare/
