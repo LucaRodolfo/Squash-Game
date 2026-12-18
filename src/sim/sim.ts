@@ -1,6 +1,7 @@
 // The match simulation: players, serving, rallies, the automatic referee and scoring.
 // Deterministic and fixed-timestep; has no rendering or browser dependencies.
 import { BallState, Contact, newBall, stepBall } from './ball';
+import type { Pose } from './online';
 import {
   BALL_R, BODY_HIT_R, Box, COURT, DT, LUNGE_DIST, LUNGE_SPEED, PLAYER_H, PLAYER_R, REACH, REACH_MAX_Y, REACH_MIN_Y, SHUFFLE_FACTOR,
   SWING_END, SWING_START, SWING_TOTAL, boxSide,
@@ -92,7 +93,7 @@ export interface PlayerState {
 export type SimEvent =
   | { type: 'swing'; player: Idx }
   | { type: 'lunge'; player: Idx }
-  | { type: 'hit'; player: Idx; shot: ShotType | 'serve'; speed: number; p: V3 }
+  | { type: 'hit'; player: Idx; shot: ShotType | 'serve'; speed: number; p: V3; v: V3 }
   | { type: 'bounce'; surface: Contact['surface']; p: V3; speed: number; tin: boolean }
   | { type: 'bodyHit'; player: Idx; p: V3 }
   | { type: 'rallyEnd'; winner: Idx | null; calls: string[]; detail: string; rule: string }
@@ -179,6 +180,32 @@ export class Sim {
   private pending: 'serve' | 'game' | 'match' = 'serve';
   private selfIgnore = true;
 
+  // ------------------------------------------------------------------ online play (all off by default)
+  /**
+   * A puppet is a player whose movement happens on another computer: this simulation does not
+   * move them from input, it is told where they are (setPose). The host marks the guest as a
+   * puppet; the guest marks the host.
+   */
+  puppet: [boolean, boolean] = [false, false];
+  /**
+   * The guest's copy of the match. It moves its own player and flies the ball with the same code,
+   * so nothing waits on the network, but it never referees: rallies, score and phases are the
+   * host's, and arrive in snapshots.
+   */
+  follower = false;
+  /** Follower only: the local player asked for a let (the host rules on it). */
+  wantLet = false;
+  /**
+   * Host only: seconds to hold back a "bounced twice" call against a remote striker, so a hit
+   * they made in time on their own screen can still arrive.
+   */
+  remoteGrace = 0;
+  private heldEnd: { end: FlightEnd; at: number } | null = null;
+  /** Where the ball has been over the last moments, for judging late-arriving hits. */
+  private ballTrail: { t: number; x: number; y: number; z: number; ok: boolean }[] = [];
+  /** Where each puppet was last reported to be, moved on by its speed between reports. */
+  private net: ({ x: number; z: number } | null)[] = [null, null];
+
   constructor(opts: SimOptions = {}) {
     this.rng = new RNG(opts.seed ?? 12345);
     this.bestOf = opts.bestOf ?? 5;
@@ -234,7 +261,7 @@ export class Sim {
     this.events.push({ type: 'serveSetup' });
   }
 
-  private placeForServe(): void {
+  placeForServe(): void {
     const side = boxSide(this.serveBox);
     const s = this.players[this.server];
     const r = this.players[other(this.server)];
@@ -274,10 +301,12 @@ export class Sim {
         this.movePlayers(inputs, false);
         stepBall(this.ball, DT, null);
         this.advanceSwings();
+        if (this.follower) break;
         this.deadTimer -= DT;
         if (this.deadTimer <= 0) this.afterDead();
         break;
       case 'interval':
+        if (this.follower) break;
         this.intervalTimer -= DT;
         // Rule 7.2: play may resume earlier if both players agree
         if (this.intervalTimer <= 0 || (inputs[0].skip && inputs[1].skip)) this.startNextGame();
@@ -308,12 +337,11 @@ export class Sim {
       this.players[i].ready = inputs[i].ready;
       this.players[i].aimTarget = inputs[i].target;
     }
-    if (inp.swing && this.preServeTime > 0.4) this.doServe(sv, inp);
+    if (inp.swing && this.preServeTime > 0.4 && !this.puppet[sv]) this.doServe(sv, inp);
   }
 
   private doServe(i: Idx, inp: Input): void {
     const pl = this.players[i];
-    const side = boxSide(this.serveBox);
     const p = serveContact(pl.x, pl.z, this.serveBox, inp.swing === 'lob');
     const type: ServeType = inp.swing === 'lob' ? 'lob' : inp.swing === 'drive' ? 'power' : 'standard';
     let v = inp.shotVel
@@ -322,6 +350,12 @@ export class Sim {
         ? serveVelocity(inp.swing ?? 'drive', p, inp.target, this.ball.heat, inp.power, this.serveBox)
         : makeServe(type, p, this.serveBox, inp.aimX, this.ball.heat);
     v = perturb(v, pl.sigma * 0.8, this.rng);
+    this.launchServe(i, p, v);
+  }
+
+  /** The serve leaves the racket: the bookkeeping, whoever worked out the velocity. */
+  private launchServe(i: Idx, p: V3, v: V3): void {
+    const pl = this.players[i];
     this.ball.p = p;
     this.ball.v = v;
     this.ball.resting = false;
@@ -342,7 +376,7 @@ export class Sim {
     pl.swingHit = true;
     pl.lastHitTime = this.time;
     this.events.push({ type: 'swing', player: i });
-    this.events.push({ type: 'hit', player: i, shot: 'serve', speed: Math.hypot(v.x, v.y, v.z), p: clone(p) });
+    this.events.push({ type: 'hit', player: i, shot: 'serve', speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
     // Rule 5.7.2: foot fault
     if (!footInBox(pl.x, pl.z, this.serveBox, pl.face)) {
       this.stats.faults[i]++;
@@ -365,6 +399,16 @@ export class Sim {
       pl.shuffling = inp.shuffle;
       pl.lungeCool = Math.max(0, pl.lungeCool - DT);
       pl.lungeBonus = Math.max(0, pl.lungeBonus - DT);
+      if (this.puppet[i]) {
+        // moved on another computer: coast at the reported speed and ease onto the reported spot
+        const n = this.net[i];
+        if (n) {
+          n.x += pl.vx * DT; n.z += pl.vz * DT;
+          pl.x += pl.vx * DT + (n.x - pl.x) * 0.2;
+          pl.z += pl.vz * DT + (n.z - pl.z) * 0.2;
+        }
+        continue;
+      }
       if (pl.lunge) {
         // a lunge is a committed dash to the ideal hitting position
         const dx = pl.lunge.x - pl.x;
@@ -432,7 +476,7 @@ export class Sim {
       if (pl.z < z0) { pl.z = z0; pl.vz = 0; }
       if (pl.z > z1) { pl.z = z1; pl.vz = 0; }
     }
-    if (this.phase === 'live') for (const pl of this.players) if (pl.lunge || pl.lungeBonus > 0) this.lungeSway(pl);
+    if (this.phase === 'live') for (const i of [0, 1] as Idx[]) { const pl = this.players[i]; if (!this.puppet[i] && (pl.lunge || pl.lungeBonus > 0)) this.lungeSway(pl); }
     // the players are solid: push them apart if they overlap
     const a = this.players[0];
     const b = this.players[1];
@@ -440,9 +484,12 @@ export class Sim {
     if (d < PLAYER_R * 2) {
       const nx = d > 1e-6 ? (a.x - b.x) / d : 1;
       const nz = d > 1e-6 ? (a.z - b.z) / d : 0;
-      const push = (PLAYER_R * 2 - d) / 2;
-      a.x += nx * push; a.z += nz * push;
-      b.x -= nx * push; b.z -= nz * push;
+      // a puppet's position belongs to its own computer, so the local player gives all the ground
+      const full = PLAYER_R * 2 - d;
+      const pa = this.puppet[0] ? 0 : this.puppet[1] ? full : full / 2;
+      const pb = this.puppet[1] ? 0 : this.puppet[0] ? full : full / 2;
+      a.x += nx * pa; a.z += nz * pa;
+      b.x -= nx * pb; b.z -= nz * pb;
       this.touching += DT;
     } else if (d > PLAYER_R * 2 + 0.05) {
       this.touching = 0;
@@ -527,6 +574,13 @@ export class Sim {
   }
 
   private stepLive(inputs: [Input, Input]): void {
+    // a held "bounced twice" call: no hit arrived in time, so it stands
+    if (this.heldEnd && this.time >= this.heldEnd.at) {
+      const end = this.heldEnd.end;
+      this.heldEnd = null;
+      this.resolveFlightEnd(end);
+      return;
+    }
     this.movePlayers(inputs, false);
 
     for (const i of [0, 1] as Idx[]) {
@@ -534,6 +588,12 @@ export class Sim {
       const inp = inputs[i];
       pl.aimX = inp.aimX;
       pl.aimY = inp.aimY;
+      if (this.puppet[i]) {
+        // their racket work happens on their computer; only requests to the referee come through
+        if (inp.let && this.phase === 'live' && !this.follower) this.requestLet(i);
+        if (this.phase !== 'live') return;
+        continue;
+      }
       pl.ready = inp.ready;
       pl.aimTarget = inp.target;
       if (inp.lunge && !pl.lunge && pl.lungeCool <= 0 && pl.endurance >= LUNGE_COST && i !== this.lastHitter) {
@@ -545,12 +605,13 @@ export class Sim {
           this.events.push({ type: 'lunge', player: i });
         }
       }
-      if (inp.let && this.phase === 'live') this.requestLet(i);
+      if (inp.let && this.phase === 'live') { if (this.follower) this.wantLet = true; else this.requestLet(i); }
       if (this.phase !== 'live') return;
       if (inp.swing && pl.swingT < 0) {
         const isStriker = i !== this.lastHitter && this.flags.reachedFront;
         // Rule 8.4 / 8.9.2: the referee stops play if the opponent is so close that a swing is unsafe.
         if (isStriker && this.inReach(i) && this.playerGap() < 0.72) {
+          if (this.follower) { this.wantLet = true; continue; }
           this.resolveLet(i, this.assessInterference(i), true);
           return;
         }
@@ -574,6 +635,7 @@ export class Sim {
     // racket meets ball
     for (const i of [0, 1] as Idx[]) {
       const pl = this.players[i];
+      if (this.puppet[i]) continue;
       if (pl.swingT >= SWING_START && pl.swingT <= SWING_END && !pl.swingHit && this.canHit(i) && this.inReach(i)) {
         this.doHit(i);
       }
@@ -584,16 +646,28 @@ export class Sim {
     const contacts: Contact[] = [];
     stepBall(this.ball, DT, contacts);
     for (const c of contacts) {
+      if (this.heldEnd) { this.events.push({ type: 'bounce', surface: c.surface, p: c.p, speed: c.speed, tin: false }); continue; }
       const wasFront = this.flags.reachedFront;
       const end = judgeContact(this.flags, c);
       const tin = !!end && end.kind === 'down' && c.surface === 'front';
       this.events.push({ type: 'bounce', surface: c.surface, p: c.p, speed: c.speed, tin });
       if (!wasFront && this.flags.reachedFront) this.onFrontWall();
       if (end) {
+        if (this.follower) break; // the host ends rallies
+        if (end.kind === 'twoBounces' && this.remoteGrace > 0 && this.puppet[this.toPlay]) {
+          this.heldEnd = { end, at: this.time + this.remoteGrace };
+          break;
+        }
         this.resolveFlightEnd(end);
         return;
       }
     }
+    if (this.remoteGrace > 0) {
+      const bp = this.ball.p;
+      this.ballTrail.push({ t: this.time, x: bp.x, y: bp.y, z: bp.z, ok: this.flags.reachedFront && this.flags.bounces <= 1 });
+      while (this.ballTrail.length && this.time - this.ballTrail[0].t > 0.4) this.ballTrail.shift();
+    }
+    if (this.follower) return;
 
     // Rule 9: ball hitting a player
     const b = this.ball.p;
@@ -662,8 +736,16 @@ export class Sim {
     // accuracy: the player's own error, worse from a poor position, better after a lunge
     const sigma = pl.sigma * (1 + 3.2 * (1 - q) * (1 - q)) * (pl.lungeBonus > 0 ? 0.45 : 1);
     pl.lungeBonus = 0;
-    this.ball.heat = Math.min(1, this.ball.heat + pl.hitHeat);
     v = perturb(v, sigma, this.rng);
+    this.launchHit(i, v, pl.swingShot);
+  }
+
+  /** The ball leaves the racket: the bookkeeping, whoever worked out the velocity. */
+  private launchHit(i: Idx, v: V3, shot: ShotType): void {
+    const pl = this.players[i];
+    const p = this.ball.p;
+    this.heldEnd = null;
+    this.ball.heat = Math.min(1, this.ball.heat + pl.hitHeat);
     this.ball.v = v;
     this.ball.resting = false;
     this.shotTurned = this.turned;
@@ -678,7 +760,59 @@ export class Sim {
     this.stats.shots++;
     pl.swingHit = true;
     pl.lastHitTime = this.time;
-    this.events.push({ type: 'hit', player: i, shot: pl.swingShot, speed: Math.hypot(v.x, v.y, v.z), p: clone(p) });
+    this.events.push({ type: 'hit', player: i, shot, speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
+  }
+
+  // ------------------------------------------------------------------ online play
+
+  /** Put a puppet where its own computer says it is, and copy what its animation needs. */
+  setPose(i: Idx, s: Pose): void {
+    const pl = this.players[i];
+    // a new swing or lunge over there should be heard here
+    if (s.swingT >= 0 && pl.swingT < 0) this.events.push({ type: 'swing', player: i });
+    if (s.lunging && !pl.lunge) this.events.push({ type: 'lunge', player: i });
+    const n = this.net[i];
+    // a big jump (sent to a service box) is taken at once; small differences are eased in
+    if (!n || Math.hypot(s.x - pl.x, s.z - pl.z) > 1.5) { pl.x = s.x; pl.z = s.z; }
+    this.net[i] = { x: s.x, z: s.z };
+    pl.vx = s.vx; pl.vz = s.vz; pl.face = s.face;
+    pl.swingT = s.swingT; pl.swingShot = s.swingShot;
+    pl.shuffling = s.shuffling; pl.ready = s.ready; pl.aimTarget = s.target;
+    pl.lunge = s.lunging ? (pl.lunge ?? { x: s.x, z: s.z }) : null;
+    pl.lungeBonus = s.lungeBonus;
+    pl.endurance = clamp(s.endurance, 0, pl.enduranceMax);
+  }
+
+  /**
+   * Host: the remote player struck the ball on their screen at point p, sending it off at v.
+   * Lag means the ball here is not exactly where they saw it, so this is generous: the hit
+   * stands if the ball was playable and anywhere near that point in the last moments.
+   */
+  claimHit(i: Idx, p: V3, v: V3, shot: ShotType): boolean {
+    if (this.phase !== 'live' || i === this.lastHitter || !this.puppet[i]) return false;
+    if (![p.x, p.y, p.z, v.x, v.y, v.z].every(Number.isFinite) || Math.hypot(v.x, v.y, v.z) > 80) return false;
+    const pl = this.players[i];
+    if (distXZ(pl.x, pl.z, p.x, p.z) > REACH + 1.2 || p.y < 0 || p.y > REACH_MAX_Y + 0.5) return false;
+    const speed = Math.hypot(this.ball.v.x, this.ball.v.y, this.ball.v.z);
+    const tol = 0.8 + speed * 0.06;
+    const near = (x: number, y: number, z: number): boolean => Math.hypot(x - p.x, y - p.y, z - p.z) <= tol;
+    const b = this.ball.p;
+    const nowOk = (this.flags.reachedFront && this.flags.bounces <= 1) || !!this.heldEnd;
+    let ok = nowOk && near(b.x, b.y, b.z);
+    if (!ok && (nowOk || this.heldEnd)) ok = this.ballTrail.some((q) => q.ok && near(q.x, q.y, q.z));
+    if (!ok) return false;
+    this.ball.p = clone(p);
+    pl.swingHit = true;
+    this.launchHit(i, clone(v), shot);
+    return true;
+  }
+
+  /** Host: the remote player served on their screen. */
+  claimServe(i: Idx, p: V3, v: V3): boolean {
+    if (this.phase !== 'preServe' || this.server !== i || !this.puppet[i]) return false;
+    if (![p.x, p.y, p.z, v.x, v.y, v.z].every(Number.isFinite) || Math.hypot(v.x, v.y, v.z) > 80) return false;
+    this.launchServe(i, clone(p), clone(v));
+    return true;
   }
 
   private resolveFlightEnd(end: FlightEnd): void {
@@ -896,6 +1030,9 @@ export class Sim {
   // ------------------------------------------------------------------ Rule 2: scoring
 
   private endRally(winner: Idx | null, call: string, detail: string, rule: string): void {
+    if (this.follower) return; // only the host ends rallies and keeps score
+    this.heldEnd = null;
+    this.ballTrail.length = 0;
     this.phase = 'dead';
     this.deadTimer = 1.9;
     this.stats.rallies++;

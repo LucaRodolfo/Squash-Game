@@ -28,7 +28,7 @@ const size = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }));
 await snap('20-menu');
 
 // --- 1. the two stat sliders: strength against accuracy, speed against endurance
-await page.click('text=Play match');
+await page.click('text=Play vs AI');
 await sleep(200);
 const slide = async (id, frac) => {
   const b = await page.locator(id).boundingBox();

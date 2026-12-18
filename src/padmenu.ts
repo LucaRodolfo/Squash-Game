@@ -12,7 +12,9 @@ export class PadMenu {
   constructor(private root: HTMLElement) {}
 
   private items(): HTMLElement[] {
-    return Array.from(this.root.querySelectorAll<HTMLElement>('.screen:not(.hidden) button, .screen:not(.hidden) input, .screen:not(.hidden) select'));
+    return Array.from(this.root.querySelectorAll<HTMLElement>('.screen:not(.hidden) button, .screen:not(.hidden) input, .screen:not(.hidden) select'))
+      // not the ones that are hidden (online play where there is no server) or switched off
+      .filter((e) => e.getClientRects().length > 0 && !(e as HTMLButtonElement).disabled);
   }
 
   /** The highlighted control, falling back to the screen's main button when the screen changed. */

@@ -36,7 +36,7 @@ await page.click('#scr-settings button:has-text("Back")');
 if ((await state()).screen !== 'menu') fail('Back did not return to the main menu');
 
 // start a best-of-3 against the medium opponent
-await page.click('text=Play match');
+await page.click('text=Play vs AI');
 await page.click('[data-diff="medium"]');
 await page.click('text=Best of 3');
 await page.click('text=Start match');

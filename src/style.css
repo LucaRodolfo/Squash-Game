@@ -119,3 +119,18 @@ button.primary.padfocus { background: #45adff; outline-color: #fff; }
 @media (max-width: 860px) { #legend { display: none; } .title { font-size: 52px; letter-spacing: 8px; } .panel { min-width: 0; padding: 22px 22px; } }
 @media (max-width: 1100px) { #banner { top: 27%; padding: 0 16px; } #banner .l0 { font-size: 40px; } #banner .l0.long { font-size: 26px; } #banner .l1 { font-size: 22px; } #board { font-size: 15px; min-width: 220px; } #stamina-opp { width: 150px; } }
 @media (max-width: 1100px) { #hint { font-size: 14px; padding: 0 12px; } #hint kbd { font-size: 11px; padding: 1px 5px; } }
+
+/* ---------- online rooms ---------- */
+.no-online .online-only { display: none; }
+.online [data-act="restart"], .online [data-act="newmatch"] { display: none; }
+.menu button small { opacity: 0.6; font-size: 13px; margin-left: 8px; }
+input[type="text"] { font: inherit; color: #fff; background: rgba(255, 255, 255, 0.08); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font-size: 16px; user-select: text; outline: none; }
+input[type="text"]:focus { border-color: var(--blue); }
+input.code { width: 130px; text-align: center; font-size: 26px; font-weight: 800; letter-spacing: 8px; text-transform: uppercase; }
+input.name { width: 190px; }
+.roomcode { color: var(--gold); letter-spacing: 8px; font-weight: 800; margin-left: 8px; }
+.status { min-height: 22px; margin: 6px 0 14px; opacity: 0.85; }
+.copyrow { display: flex; gap: 8px; align-items: center; }
+.copyrow input { width: min(340px, 44vw); font-size: 14px; }
+.copyrow button { padding: 9px 14px; font-size: 15px; }
+button:disabled { opacity: 0.4; cursor: default; transform: none !important; }

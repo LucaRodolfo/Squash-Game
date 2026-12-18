@@ -40,11 +40,13 @@ export interface Settings {
   difficulty: Difficulty;
   bestOf: 3 | 5;
   stats: Stats2;
+  /** Name shown to the other player online. */
+  name: string;
 }
 
 export const defaultSettings: Settings = {
   volume: 0.8, voice: true, landing: true, shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
-  difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 },
+  difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 }, name: '',
 };
 
 const KEY = 'squash-settings-v3';
@@ -95,9 +97,25 @@ export interface UIHandlers {
   skipInterval(): void;
   settingsChanged(): void;
   click(): void;
+  /** Online: open a room, join one by code, start the match (host), leave. */
+  createRoom(): void;
+  joinRoom(code: string): void;
+  startOnline(): void;
+  leaveRoom(): void;
 }
 
-type ScreenName = 'menu' | 'setup' | 'howto' | 'settings' | 'pause' | 'interval' | 'over';
+/** What the room screen shows. */
+export interface RoomView {
+  code: string;
+  link: string;
+  host: boolean;
+  status: string;
+  /** Host: the other player is here, so the match can start. */
+  canStart: boolean;
+}
+
+type ScreenName = 'menu' | 'setup' | 'howto' | 'settings' | 'pause' | 'interval' | 'over' | 'join' | 'room' | 'notice';
+const SCREENS: ScreenName[] = ['menu', 'setup', 'howto', 'settings', 'pause', 'interval', 'over', 'join', 'room', 'notice'];
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -133,7 +151,9 @@ export class UI {
   <h1 class="title">BAG<span>E</span>LED</h1>
   <p class="tag">Singles, played to the World Squash rules</p>
   <div class="menu">
-    <button class="primary" data-go="setup">Play match</button>
+    <button class="primary" data-go="setup">Play vs AI</button>
+    <button data-act="create-room" class="online-only">Create room <small>play a friend online</small></button>
+    <button data-go="join" class="online-only">Join room <small>enter a friend's code</small></button>
     <button data-go="howto">How to play</button>
     <button data-go="settings">Settings</button>
     <button data-act="fullscreen">Toggle fullscreen</button>
@@ -232,8 +252,56 @@ export class UI {
   <div class="row end"><button class="primary" data-act="settings-back">Back</button></div>
 </div></div>
 
+<div class="screen hidden" id="scr-join"><div class="panel">
+  <h2>Join a room</h2>
+  <p class="sub">Type the 4-letter code your friend gave you.</p>
+  <div class="setting"><span>Room code</span><input type="text" id="join-code" class="code" maxlength="4" autocomplete="off" spellcheck="false" placeholder="ABCD"></div>
+  <div class="setting"><span>Your name</span><input type="text" id="join-name" class="name" maxlength="14" autocomplete="off" spellcheck="false" placeholder="Player"></div>
+  <p class="status" id="join-status"></p>
+  <div class="row end"><button data-go="menu">Back</button><button class="primary" data-act="join-room">Join</button></div>
+</div></div>
+
+<div class="screen hidden" id="scr-room"><div class="panel wide">
+  <h2>Room <span class="roomcode" id="room-code"></span></h2>
+  <p class="status" id="room-status"></p>
+  <div id="room-invite">
+    <div class="setting"><span>Invite link<br><small style="opacity:.6">Send this to your friend, or tell them the code</small></span>
+      <span class="copyrow"><input type="text" id="room-link" readonly><button data-act="copy-link">Copy</button></span></div>
+  </div>
+  <div class="cols">
+    <div>
+      <h3>Your player</h3>
+      <div class="setting"><span>Your name</span><input type="text" id="room-name" class="name" maxlength="14" autocomplete="off" spellcheck="false" placeholder="Player"></div>
+      <div class="duel">
+        <div class="ends"><b>Accuracy</b><b>Strength</b></div>
+        <input type="range" id="ostat-power" min="0" max="1" step="0.01">
+      </div>
+      <div class="duel">
+        <div class="ends"><b>Endurance</b><b>Speed</b></div>
+        <input type="range" id="ostat-legs" min="0" max="1" step="0.01">
+      </div>
+    </div>
+    <div id="room-hostonly">
+      <h3>Match length</h3>
+      <div class="row">
+        <button class="card" data-len="3"><b>Best of 3</b><small>First to 2 games</small></button>
+        <button class="card" data-len="5"><b>Best of 5</b><small>First to 3 games</small></button>
+      </div>
+      <small class="note">The host's game is the referee and sets the match length and game speed for both players.</small>
+    </div>
+  </div>
+  <div class="row end"><button data-act="leave-room">Leave room</button><button class="primary" data-act="start-online" id="room-start">Start match</button></div>
+</div></div>
+
+<div class="screen hidden" id="scr-notice"><div class="panel" style="text-align:center">
+  <p class="big" id="notice-title"></p>
+  <p class="sub" id="notice-text"></p>
+  <div class="row end" style="justify-content:center"><button class="primary" data-act="menu">Back to the menu</button></div>
+</div></div>
+
 <div class="screen hidden" id="scr-pause"><div class="panel">
-  <h2>Paused</h2>
+  <h2 id="pause-title">Paused</h2>
+  <p class="sub hidden" id="pause-note">The match keeps running while this is open.</p>
   <div class="menu">
     <button class="primary" data-act="resume">Resume</button>
     <button data-act="pause-settings">Settings</button>
@@ -292,8 +360,27 @@ export class UI {
         case 'fullscreen': this.settings.fullscreen = !this.settings.fullscreen; this.save(); this.syncSettings(); break;
         case 'pause-settings': this.settingsReturn = 'pause'; this.show('settings'); break;
         case 'settings-back': this.show(this.settingsReturn); break;
+        case 'create-room': this.h.createRoom(); break;
+        case 'join-room': this.h.joinRoom(el<HTMLInputElement>('join-code').value); break;
+        case 'start-online': this.h.startOnline(); break;
+        case 'leave-room': this.h.leaveRoom(); break;
+        case 'copy-link': this.copyLink(); break;
       }
     });
+
+    // the room code: letters only, capitals, and Enter joins
+    const code = el<HTMLInputElement>('join-code');
+    code.addEventListener('input', () => { code.value = code.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4); });
+    code.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') this.h.joinRoom(code.value); });
+    for (const id of ['join-name', 'room-name']) {
+      const n = el<HTMLInputElement>(id);
+      n.value = this.settings.name;
+      n.addEventListener('input', () => {
+        this.settings.name = n.value.replace(/[<>&"']/g, '').slice(0, 14);
+        for (const o of ['join-name', 'room-name']) if (o !== id) el<HTMLInputElement>(o).value = this.settings.name;
+        this.save();
+      });
+    }
 
     const bind = (id: string, key: 'voice' | 'landing' | 'shake' | 'rumble' | 'autoMove' | 'fullscreen'): void => {
       const c = el<HTMLInputElement>(id);
@@ -344,8 +431,9 @@ export class UI {
   // ------------------------------------------------------------------ stat sliders
 
   private initStats(): void {
-    for (const key of ['power', 'legs'] as const) {
-      const c = el<HTMLInputElement>('stat-' + key);
+    // the same two sliders appear on the vs-AI screen and in the online room
+    for (const key of ['power', 'legs'] as const) for (const prefix of ['stat-', 'ostat-']) {
+      const c = el<HTMLInputElement>(prefix + key);
       c.value = String(this.settings.stats[key]);
       c.addEventListener('input', () => this.setStats({ ...this.settings.stats, [key]: Number(c.value) }));
     }
@@ -360,8 +448,10 @@ export class UI {
 
   private drawStats(): void {
     const st = this.settings.stats;
-    el<HTMLInputElement>('stat-power').value = String(st.power);
-    el<HTMLInputElement>('stat-legs').value = String(st.legs);
+    for (const prefix of ['stat-', 'ostat-']) {
+      el<HTMLInputElement>(prefix + 'power').value = String(st.power);
+      el<HTMLInputElement>(prefix + 'legs').value = String(st.legs);
+    }
     const fx = statEffects(st);
     const spread = Math.round(fx.sigma * 700);
     el('sv-a').textContent = spread === 0 ? 'perfect aim' : `about ±${spread} cm at 7 m`;
@@ -374,7 +464,7 @@ export class UI {
 
   show(name: ScreenName | null): void {
     this.screen = name;
-    for (const n of ['menu', 'setup', 'howto', 'settings', 'pause', 'interval', 'over'] as ScreenName[]) {
+    for (const n of SCREENS) {
       el('scr-' + n).classList.toggle('hidden', n !== name);
     }
     if (name === 'settings') this.syncSettings();
@@ -391,6 +481,61 @@ export class UI {
     }
   }
 
+  // ------------------------------------------------------------------ online
+
+  /** Which player this screen belongs to: 0 offline and for the host, 1 for the guest. */
+  me: 0 | 1 = 0;
+
+  /** Online play needs a server; without one the room buttons are not offered. */
+  setOnlineAvailable(on: boolean): void {
+    this.root.classList.toggle('no-online', !on);
+  }
+
+  /** An online match is in progress: it cannot be paused or restarted from one side. */
+  setOnline(on: boolean): void {
+    this.root.classList.toggle('online', on);
+    el('pause-title').textContent = on ? 'Menu' : 'Paused';
+    el('pause-note').classList.toggle('hidden', !on);
+  }
+
+  room(v: RoomView): void {
+    el('room-code').textContent = v.code;
+    el('room-status').textContent = v.status;
+    el<HTMLInputElement>('room-link').value = v.link;
+    el('room-invite').classList.toggle('hidden', !v.host);
+    el('room-hostonly').classList.toggle('hidden', !v.host);
+    const start = el<HTMLButtonElement>('room-start');
+    start.classList.toggle('hidden', !v.host);
+    start.disabled = !v.canStart;
+    this.show('room');
+  }
+
+  /** Show the join screen, optionally with a code already filled in and a message. */
+  join(code = '', status = ''): void {
+    if (code) el<HTMLInputElement>('join-code').value = code;
+    el('join-status').textContent = status;
+    this.show('join');
+    if (!code) el<HTMLInputElement>('join-code').focus();
+  }
+
+  /** A full-screen message with one way out: back to the menu. */
+  notice(title: string, text: string): void {
+    el('notice-title').textContent = title;
+    el('notice-text').textContent = text;
+    this.show('notice');
+  }
+
+  private copyLink(): void {
+    const box = el<HTMLInputElement>('room-link');
+    const done = (): void => this.toast('Invite link copied');
+    box.select();
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(box.value).then(done, () => { document.execCommand('copy'); done(); }); return; }
+      document.execCommand('copy');
+      done();
+    } catch { this.toast('Select the link and copy it by hand'); }
+  }
+
   hud(on: boolean): void {
     el('hud').classList.toggle('hidden', !on);
   }
@@ -402,7 +547,8 @@ export class UI {
       el('g' + i).textContent = `${sim.games[i]} ${sim.games[i] === 1 ? 'game' : 'games'}`;
       this.root.querySelector('.p' + i)!.classList.toggle('serving', sim.server === i && sim.phase !== 'matchOver');
     }
-    el('en1').textContent = sim.players[1].name;
+    el('en1').textContent = sim.players[this.me === 0 ? 1 : 0].name;
+    this.enduranceShown = ['', ''];
     const hist = sim.gameHistory.map((g) => `${g[0]}–${g[1]}`).join('  ');
     const box = sim.serveBox === 'R' ? 'right' : 'left';
     el('meta').textContent = `Best of ${sim.bestOf} · serving from the ${box} box${hist ? ' · ' + hist : ''}`;
@@ -416,8 +562,10 @@ export class UI {
       const key = `${p.enduranceMax}|${Math.round((p.endurance / p.enduranceMax) * 500)}`;
       if (this.enduranceShown[i] === key) continue;
       this.enduranceShown[i] = key;
-      el('et' + i).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
-      const bar = el('e' + i);
+      // bar 0 is always this player's own, bar 1 the opponent's
+      const slot = i === this.me ? 0 : 1;
+      el('et' + slot).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
+      const bar = el('e' + slot);
       bar.style.width = `${(p.endurance / p.enduranceMax) * 100}%`;
       bar.className = p.endurance < 0.25 ? 'low' : '';
     }

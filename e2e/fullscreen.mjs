@@ -20,7 +20,7 @@ await page.waitForFunction(() => window.__squash && window.__squash.ready, null,
 await page.waitForTimeout(1200);
 const atStart = await isFull();
 if (!atStart) fail('game should start fullscreen');
-await page.click('text=Play match');
+await page.click('text=Play vs AI');
 await page.click('text=Start match');
 await page.waitForTimeout(600);
 const locked = (await page.evaluate(() => window.__squash.state())).pointerLocked;

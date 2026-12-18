@@ -45,6 +45,50 @@ only visible to the page after a button on it has been pressed.
 
 `node e2e/web.mjs` serves the build and checks it in a headless browser.
 
+## Play a friend online
+
+Two players, one room, a 4-letter code.
+
+```
+npm run online
+```
+
+builds the game and starts the room server on http://localhost:3000. Open that address in **two
+browser windows** (side by side, not two tabs in one window). In the first choose **Create room**;
+in the second choose **Join room** and type the code, or just paste the invite link.
+`http://localhost:3000/?lag=80` adds 80 ms of delay to that window's messages, to feel what a real
+connection is like.
+
+How it works:
+
+- `server/index.mjs` (Node + Socket.IO) pairs two players under a code and passes their messages
+  on. It also serves `dist/`, so the one process is a whole website.
+- The **host** (player 1, blue) runs the real match: ball, walls, referee, score. It sends the
+  state 60 times a second.
+- The **guest** (player 2, red) moves their own player with no delay and flies the ball on their
+  own screen between updates, shown slightly ahead by the connection delay. When they hit the
+  ball on their screen they tell the host, which accepts it if the ball really was about there
+  within the last 0.4 s. So neither player waits on the network to see their own shot.
+- An online match cannot be paused. Esc opens the menu while play carries on. If either player
+  leaves or drops, the other gets a notice and goes back to the menu.
+
+Hosting it: the server needs a host that runs Node (Render, Railway, Fly.io…); a static host on
+its own cannot run rooms.
+
+| | |
+|---|---|
+| Build command | `npm install --include=dev && npm run build` |
+| Start command | `npm run server` (that is `node server/index.mjs`) |
+| `PORT` | set by the host; the server reads it |
+| `ALLOWED_ORIGINS` | optional: comma-separated sites allowed to connect, e.g. `https://bageled.bageled.workers.dev` |
+| `VITE_SERVER_URL` | only when the pages are served from somewhere else (a static host): set it **when building the pages** to the server's address, e.g. `https://your-server.onrender.com` |
+
+Without `VITE_SERVER_URL` the game looks for the room server at the address the page came from. The
+desktop app has no server address, so it hides the online buttons unless built with `VITE_SERVER_URL`.
+
+`node e2e/online.mjs [lag ms] [seconds]` plays a match between two headless browser pages through
+the server and compares the two screens.
+
 ## Controls
 
 | Input | Action |

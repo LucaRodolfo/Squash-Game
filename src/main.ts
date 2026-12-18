@@ -8,8 +8,10 @@ import { COURT, DT, boxSide } from './sim/constants';
 import { clamp } from './sim/math';
 import { newFlags, trace } from './sim/rules';
 import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveContact, serveVelocity, yawTo } from './sim/shots';
-import { Input, Sim, SimEvent, emptyInput } from './sim/sim';
-import { Settings, UI, loadSettings, statEffects } from './ui';
+import { Net, SERVER_URL } from './net';
+import { Claim, HOST_EVENTS, Pose, Snapshot, applySnapshot, judgeClaim, poseOf, takeSnapshot } from './sim/online';
+import { Idx, Input, Sim, SimEvent, emptyInput } from './sim/sim';
+import { Settings, Stats2, UI, loadSettings, statEffects } from './ui';
 
 declare global {
   interface Window {
@@ -18,7 +20,8 @@ declare global {
   }
 }
 
-const HUMAN = 0 as const;
+/** Which of the two players this screen controls: 0 offline and when hosting, 1 as the guest of an online match. */
+let HUMAN: Idx = 0;
 /** True inside the desktop app; false when the game is a web page. */
 const DESKTOP = !!window.desktop;
 
@@ -201,7 +204,12 @@ const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
   skipInterval: () => { qSkip = true; },
   settingsChanged: applySettings,
   click: () => { sound.unlock(); sound.click(); },
+  createRoom: () => { void createRoom(); },
+  joinRoom: (code) => { void joinRoom(code); },
+  startOnline: () => startOnline(),
+  leaveRoom: () => toMenu(),
 });
+ui.setOnlineAvailable(!!SERVER_URL);
 applySettings();
 
 // ------------------------------------------------------------------ pointer lock: the cursor cannot leave while playing
@@ -232,7 +240,7 @@ document.addEventListener('pointerlockchange', () => {
   // Esc releases the lock at browser level; treat that as "pause"
   if (!document.pointerLockElement && wantLock && mode === 'playing' && ui.screen === null && !autoplay) {
     lockLostAt = performance.now();
-    pauseReasons.push('pointer lock lost');
+    if (!online) pauseReasons.push('pointer lock lost');
     setPaused(true);
   }
 });
@@ -295,6 +303,8 @@ function toggleFullscreen(): void {
 function pauseOrBack(): void {
   if (performance.now() - lockLostAt < 300) return;
   if (mode === 'playing' && ui.screen === null) setPaused(true);
+  else if (online && sim && ui.screen === 'settings') ui.show('pause');
+  else if (online && sim && ui.screen === 'pause') setPaused(false);
   else if (mode === 'paused') { if (ui.screen === 'settings') ui.show('pause'); else setPaused(false); }
   else if (mode === 'menu' && ui.screen !== 'menu') ui.show('menu');
 }
@@ -366,6 +376,11 @@ function unlockSound(): void {
   }
 }
 window.addEventListener('keydown', (e) => {
+  // typing a name or a room code: the letters are not game keys
+  if (e.target instanceof HTMLInputElement && e.target.type === 'text') {
+    if (e.code === 'Escape') { e.target.blur(); pauseOrBack(); }
+    return;
+  }
   if (e.code === 'Tab' || e.code === 'Space') e.preventDefault();
   if (e.repeat) return;
   sound.unlock();
@@ -386,13 +401,14 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('blur', () => {
   aim.holding = false;
-  if (mode === 'playing' && ui.screen === null && !autoplay) { pauseReasons.push('window lost focus'); setPaused(true); }
+  // an online match cannot be paused: the other player is still playing
+  if (mode === 'playing' && ui.screen === null && !autoplay && !online) { pauseReasons.push('window lost focus'); setPaused(true); }
 });
 // a hidden tab stops drawing: stop the rally too, so the player does not come back to a lost point
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   aim.holding = false;
-  if (mode === 'playing' && ui.screen === null && !autoplay) { pauseReasons.push('tab hidden'); setPaused(true); }
+  if (mode === 'playing' && ui.screen === null && !autoplay && !online) { pauseReasons.push('tab hidden'); setPaused(true); }
 });
 window.addEventListener('resize', () => view.resize());
 window.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -427,8 +443,292 @@ function humanInput(): Input {
   return inp;
 }
 
+// ------------------------------------------------------------------ online play
+/**
+ * One room, one opponent. The host's game is the real match: it referees and keeps score. The
+ * guest's game moves its own player at once and flies the ball itself between the host's
+ * snapshots, so neither side waits on the network to see their own actions.
+ */
+interface OnlineState {
+  net: Net;
+  role: 'host' | 'guest';
+  /** Game speed for this match (the host's setting, used by both). */
+  pace: number;
+  /** Host: what the guest said about themselves on joining. */
+  peer: { name: string; stats: Stats2 } | null;
+  /** Host: the guest's latest position, and their requests waiting for the next step. */
+  peerPose: Pose | null;
+  peerLet: boolean;
+  peerBox: 'L' | 'R' | null;
+  peerSkip: boolean;
+  mySkip: boolean;
+  /** Host: events since the last snapshot, the newest claim ruled on, and the guest's clock to echo back. */
+  out: SimEvent[];
+  ack: number;
+  echo: number;
+  echoAt: number;
+  claims: number;
+  accepted: number;
+  /** Guest: the hit or serve still waiting for the host's answer. */
+  claimId: number;
+  pending: { id: number; at: number } | null;
+  /** Guest: round-trip time to the host, milliseconds. */
+  rtt: number;
+  lastSend: number;
+}
+let online: OnlineState | null = null;
+const pace = (): number => (online ? online.pace : settings.pace);
+const myName = (fallback: string): string => settings.name.trim() || fallback;
+const clean = (s: unknown, fallback: string): string => (typeof s === 'string' && s.trim() ? s.replace(/[<>&"']/g, '').trim().slice(0, 14) : fallback);
+const unit = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? clamp(n, 0, 1) : 0.5);
+
+function newOnline(role: 'host' | 'guest'): OnlineState {
+  const net = new Net({
+    peerJoined: () => { if (online && online.net === net) showRoom('Your friend is connecting…'); },
+    peerLeft: () => { if (online && online.net === net) endOnline('Your opponent left', sim ? 'They disconnected or closed the game, so the match is over.' : 'They left the room.'); },
+    down: () => { if (online && online.net === net) endOnline('Connection lost', 'The link to the multiplayer server dropped.'); },
+    message: (type, data) => { if (online && online.net === net) { try { onNetMessage(type, data); } catch (e) { console.warn('bad network message', type, e); } } },
+  });
+  return { net, role, pace: settings.pace, peer: null, peerPose: null, peerLet: false, peerBox: null, peerSkip: false, mySkip: false, out: [], ack: 0, echo: 0, echoAt: 0, claims: 0, accepted: 0, claimId: 0, pending: null, rtt: 0, lastSend: 0 };
+}
+
+function showRoom(status: string): void {
+  if (!online) return;
+  const code = online.net.code;
+  const link = code ? `${location.origin}${location.pathname}?room=${code}` : '';
+  ui.room({ code: code || '····', link, host: online.role === 'host', status, canStart: online.role === 'host' && !!online.peer });
+}
+
+async function createRoom(): Promise<void> {
+  dropOnline();
+  const o = newOnline('host');
+  online = o;
+  showRoom('Opening a room…');
+  try {
+    await o.net.create();
+    if (online !== o) return;
+    showRoom('Waiting for your friend. Send them the code or the link.');
+  } catch (e) {
+    if (online !== o) return;
+    dropOnline();
+    ui.notice('Could not open a room', (e as Error).message);
+  }
+}
+
+async function joinRoom(raw: string): Promise<void> {
+  const code = raw.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+  if (code.length !== 4) { ui.join(code, 'A room code is 4 letters.'); return; }
+  dropOnline();
+  const o = newOnline('guest');
+  online = o;
+  ui.join(code, 'Joining…');
+  try {
+    await o.net.join(code);
+    if (online !== o) return;
+    o.net.send('hello', { name: myName('Guest'), stats: settings.stats });
+    showRoom('You are in. Waiting for the host to start the match…');
+  } catch (e) {
+    if (online !== o) return;
+    dropOnline();
+    ui.join(code, (e as Error).message);
+  }
+}
+
+interface OnlineMatch {
+  seed: number; bestOf: 3 | 5; pace: number; names: [string, string];
+  speeds: [number, number]; sigmas: [number, number]; driveSpeeds: [number, number]; hitHeats: [number, number]; endurances: [number, number];
+}
+
+/** Host: both players are here. Work out the match and tell the guest. */
+function startOnline(): void {
+  const o = online;
+  if (!o || o.role !== 'host' || !o.peer) return;
+  const a = statEffects(settings.stats), b = statEffects(o.peer.stats);
+  const m: OnlineMatch = {
+    seed: seedCounter++ * 7919, bestOf: settings.bestOf, pace: settings.pace,
+    names: [myName('Host'), o.peer.name === myName('Host') ? o.peer.name + ' 2' : o.peer.name],
+    speeds: [a.runSpeed, b.runSpeed], sigmas: [a.sigma, b.sigma], driveSpeeds: [a.driveSpeed, b.driveSpeed],
+    hitHeats: [a.hitHeat, b.hitHeat], endurances: [a.enduranceMax, b.enduranceMax],
+  };
+  o.net.send('start', m);
+  beginOnline(m);
+}
+
+/** Both sides: set up the match from the same description. */
+function beginOnline(m: OnlineMatch): void {
+  const o = online;
+  if (!o) return;
+  const host = o.role === 'host';
+  HUMAN = host ? 0 : 1;
+  sim = new Sim({ seed: m.seed, bestOf: m.bestOf, names: m.names, speeds: m.speeds, sigmas: m.sigmas, driveSpeeds: m.driveSpeeds, hitHeats: m.hitHeats, endurances: m.endurances });
+  if (host) {
+    sim.puppet = [false, true];
+    // how long a "bounced twice" call waits for the guest's hit to arrive
+    sim.remoteGrace = 0.15;
+  } else {
+    sim.puppet = [true, false];
+    sim.follower = true;
+  }
+  o.pace = clamp(m.pace, 0.5, 1);
+  o.peerPose = null; o.peerLet = false; o.peerBox = null; o.peerSkip = false; o.mySkip = false;
+  o.out = []; o.ack = 0; o.claimId = 0; o.pending = null; o.claims = 0; o.accepted = 0;
+  ai = null;
+  assist = null;
+  if (autoplay) autoplay = new AIController(HUMAN, DIFFICULTY.medium, seedCounter * 17);
+  resetForMatch();
+  ui.me = HUMAN;
+  ui.setOnline(true);
+  mode = 'playing';
+  ui.show(null);
+  ui.hud(true);
+  canvas.classList.add('playing');
+  if (host) sim.startMatch();
+  ui.updateBoard(sim);
+  lockPointer();
+}
+
+function onNetMessage(type: string, data: unknown): void {
+  const o = online;
+  if (!o) return;
+  const d = (data ?? {}) as Record<string, unknown>;
+  if (o.role === 'host') {
+    if (type === 'hello') {
+      const st = (d.stats ?? {}) as Record<string, unknown>;
+      o.peer = { name: clean(d.name, 'Guest'), stats: { power: unit(st.power), legs: unit(st.legs) } };
+      if (!sim) showRoom(`${o.peer.name} is here. Start the match when you are both ready.`);
+    } else if (type === 'p') {
+      const pose = d.pose as Pose | undefined;
+      if (!pose || ![pose.x, pose.z, pose.vx, pose.vz, pose.face, pose.swingT, pose.endurance].every((n) => typeof n === 'number' && Number.isFinite(n))) return;
+      o.peerPose = pose;
+      o.echo = typeof d.ts === 'number' ? d.ts : 0;
+      o.echoAt = performance.now();
+      if (sim) sim.setPose(1, pose);
+    } else if (type === 'claim') {
+      const c = data as Claim;
+      if (!sim || !c || typeof c.id !== 'number') return;
+      o.claims++;
+      if (judgeClaim(sim, 1, c)) o.accepted++;
+      o.ack = Math.max(o.ack, c.id);
+    } else if (type === 'act') {
+      if (d.let) o.peerLet = true;
+      if (d.box === 'L' || d.box === 'R') o.peerBox = d.box;
+      if (d.skip) o.peerSkip = true;
+    }
+  } else {
+    if (type === 'start') beginOnline(data as OnlineMatch);
+    else if (type === 's') onSnapshot(data as Snapshot);
+  }
+}
+
+/** Guest: the host's latest picture of the match. */
+function onSnapshot(s: Snapshot): void {
+  const o = online;
+  if (!sim || !o || !s || !s.ball || !s.pose) return;
+  const now = performance.now();
+  if (s.echo > 0) {
+    const rtt = now - s.echo - s.hold;
+    if (rtt >= 0 && rtt < 2000) o.rtt = o.rtt === 0 ? rtt : o.rtt + (rtt - o.rtt) * 0.1;
+  }
+  // after our own hit, keep our ball until the host has answered (or half a second passes)
+  const hold = !!o.pending && s.ack < o.pending.id && now - o.pending.at < 600;
+  if (o.pending && !hold) o.pending = null;
+  const wasPhase = sim.phase;
+  applySnapshot(sim, s, { me: HUMAN, holdRally: hold, lead: Math.min(0.12, o.rtt / 1000) });
+  for (const e of s.events ?? []) {
+    if (e.type === 'hit' && e.player === HUMAN) continue; // already seen and heard when we struck it
+    if (e.type === 'serveSetup') { sim.placeForServe(); before.valid = false; }
+    if (e.type === 'rallyEnd') o.pending = null;
+    handle(e);
+  }
+  if (wasPhase === 'interval' && sim.phase !== 'interval' && ui.screen === 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
+}
+
+/** One step of the host's match: our input, plus what the guest has asked for. */
+function hostStep(s: Sim, h: Input): void {
+  const o = online as OnlineState;
+  // Rule 7.2: the interval ends early only when both players have agreed, whenever each pressed
+  if (s.phase === 'interval') { if (h.skip) o.mySkip = true; h.skip = o.mySkip; } else { o.mySkip = false; o.peerSkip = false; }
+  const r = emptyInput();
+  r.let = o.peerLet; r.box = o.peerBox; r.skip = o.peerSkip;
+  o.peerLet = false; o.peerBox = null;
+  if (o.peerPose) { r.ready = o.peerPose.ready; r.target = o.peerPose.target; r.shuffle = o.peerPose.shuffling; }
+  s.step([h, r]);
+}
+
+/** One step of the guest's copy: our own player moves now; requests to the referee go to the host. */
+function guestStep(s: Sim, h: Input): void {
+  const o = online as OnlineState;
+  if (h.box) o.net.send('act', { box: h.box });
+  if (h.skip && s.phase === 'interval') o.net.send('act', { skip: true });
+  s.step([emptyInput(), h]);
+  if (s.wantLet) { s.wantLet = false; o.net.send('act', { let: true }); }
+}
+
+/** Every event from our own simulation passes through here on its way to the screen. */
+function onlineEvent(e: SimEvent): void {
+  const o = online;
+  if (!o) return;
+  if (o.role === 'host') {
+    if (HOST_EVENTS.has(e.type)) o.out.push(e);
+  } else if (e.type === 'hit' && e.player === HUMAN) {
+    // we struck the ball on our screen: ask the host to make it so
+    const c: Claim = { id: ++o.claimId, kind: e.shot === 'serve' ? 'serve' : 'hit', p: e.p, v: e.v, shot: e.shot === 'serve' ? 'drive' : e.shot };
+    o.pending = { id: c.id, at: performance.now() };
+    o.net.send('claim', c);
+  }
+}
+
+/** Sixty times a second each side tells the other where things are. */
+function onlineSend(now: number): void {
+  const o = online;
+  if (!o || !sim || now - o.lastSend < 1000 / 60 - 1) return;
+  o.lastSend = now;
+  if (o.role === 'host') {
+    if (!o.peer) return;
+    o.net.send('s', takeSnapshot(sim, 0, o.out, o.ack, o.echo, now - o.echoAt));
+    o.out = [];
+  } else {
+    o.net.send('p', { pose: poseOf(sim, 1), ts: now });
+  }
+}
+
+/** Leave the room, if we are in one. */
+function dropOnline(): void {
+  if (online) { const n = online.net; online = null; n.leave(); }
+  HUMAN = 0;
+  ui.me = 0;
+  ui.setOnline(false);
+}
+
+/** The room is over (the opponent went, or the connection did): say so, and offer the way back. */
+function endOnline(title: string, text: string): void {
+  dropOnline();
+  sim = null;
+  mode = 'menu';
+  aim.holding = false;
+  sound.hush();
+  unlockPointer();
+  ui.hud(false);
+  ui.qte(null);
+  view.setPath(null);
+  canvas.classList.remove('playing');
+  ui.notice(title, text);
+}
+
 // ------------------------------------------------------------------ match control
+/** Clear everything left over from the last match. */
+function resetForMatch(): void {
+  acc = 0;
+  qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false;
+  aim.holding = false;
+  before.valid = false;
+  clearLock();
+  lastHumanShot = null;
+  view.landingPoint = null;
+}
+
 function startMatch(): void {
+  dropOnline();
   const cfg = DIFFICULTY[settings.difficulty];
   const fx = statEffects(settings.stats);
   sim = new Sim({
@@ -444,12 +744,7 @@ function startMatch(): void {
   ai = new AIController(1, cfg, seedCounter * 31);
   if (autoplay) autoplay = new AIController(0, DIFFICULTY.medium, seedCounter * 17);
   assist = new AIController(0, { ...DIFFICULTY.hard, reaction: 0.2 }, seedCounter * 53);
-  acc = 0;
-  qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false;
-  aim.holding = false;
-  before.valid = false;
-  lastHumanShot = null;
-  view.landingPoint = null;
+  resetForMatch();
   mode = 'playing';
   ui.show(null);
   ui.hud(true);
@@ -461,6 +756,14 @@ function startMatch(): void {
 
 function setPaused(p: boolean): void {
   if (!sim) return;
+  if (online) {
+    // online this only opens or closes the menu: the match carries on underneath
+    aim.holding = false;
+    ui.show(p ? 'pause' : sim.phase === 'interval' ? 'interval' : sim.phase === 'matchOver' ? 'over' : null);
+    canvas.classList.toggle('playing', ui.screen === null);
+    if (p) unlockPointer(); else if (ui.screen === null) lockPointer();
+    return;
+  }
   mode = p ? 'paused' : 'playing';
   aim.holding = false;
   ui.show(p ? 'pause' : sim.phase === 'interval' ? 'interval' : sim.phase === 'matchOver' ? 'over' : null);
@@ -470,6 +773,7 @@ function setPaused(p: boolean): void {
 }
 
 function toMenu(): void {
+  dropOnline();
   sim = null;
   mode = 'menu';
   aim.holding = false;
@@ -615,7 +919,7 @@ function hints(): void {
         ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>Left click</kbd>, aim above the service line, release &nbsp;·&nbsp; <kbd>Q</kbd> short &nbsp;·&nbsp; <kbd>E</kbd> lob${box}`);
       }
     } else {
-      ui.hint(`${sim.players[1].name} to serve. Get ready to receive.`);
+      ui.hint(`${sim.players[HUMAN === 0 ? 1 : 0].name} to serve. Get ready to receive.`);
     }
   } else if (aim.holding) {
     const m = shotMode();
@@ -668,7 +972,7 @@ let prevFrame = last;
 let squeakCool = 0;
 const prevVel = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
 
-function frame(now: number): void {
+function frame(now: number, background = false): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   ui.tick(dt);
@@ -679,7 +983,7 @@ function frame(now: number): void {
   handlePad(dt);
 
   if (sim && mode === 'playing') {
-    acc += dt * timeScale * settings.pace;
+    acc += dt * timeScale * pace();
     const base = humanInput();
     let steps = 0;
     const maxSteps = Math.ceil(12 * timeScale) + 2;
@@ -694,7 +998,7 @@ function frame(now: number): void {
         if (steps === 1) qSkip = false;
       } else {
         h = { ...base };
-        if (settings.autoMove && assist && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
+        if (settings.autoMove && assist && !online && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
           const a = assist.think(sim);
           h.mx = a.mx;
           h.mz = a.mz;
@@ -714,8 +1018,11 @@ function frame(now: number): void {
       }
       const wasInterval = sim.phase === 'interval';
       rememberStep(sim);
-      sim.step([h, (ai as AIController).think(sim)]);
-      for (const e of sim.drainEvents()) handle(e);
+      if (!online) sim.step([h, (ai as AIController).think(sim)]);
+      else if (online.role === 'host') hostStep(sim, h);
+      else guestStep(sim, h);
+      for (const e of sim.drainEvents()) { onlineEvent(e); handle(e); }
+      if (!sim) break; // the match ended under us
       if (wasInterval && sim.phase !== 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
     }
     if (acc > DT * maxSteps) { acc = 0; before.valid = false; }
@@ -742,16 +1049,38 @@ function frame(now: number): void {
       av = { origin: { x: pl.x, y: 1.15, z: pl.z }, point: a.p, surface: a.surface, mode: shotMode() as AimView['mode'] };
     }
     const s = sim;
-    drawBlended(s, clamp(acc / DT, 0, 1), () => view.update(s, dt * settings.pace, HUMAN, av, !autoplay && s.phase === 'live'));
+    drawBlended(s, clamp(acc / DT, 0, 1), () => view.update(s, dt * pace(), HUMAN, av, !autoplay && s.phase === 'live'));
   } else if (sim) {
     view.update(sim, 0, HUMAN, null, false);
   } else {
     view.updateMenuCamera(dt);
   }
+  onlineSend(now);
+  if (background) return;
   view.render();
-  requestAnimationFrame(frame);
+  requestAnimationFrame((t) => frame(t));
 }
-requestAnimationFrame(frame);
+requestAnimationFrame((t) => frame(t));
+
+// A hidden tab gets no animation frames, and its timers are slowed to a crawl, which would freeze
+// an online match for the other player. A worker's timer is not slowed, so it keeps the match
+// (not the drawing) going while the page is out of sight.
+try {
+  const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 16)'], { type: 'text/javascript' })));
+  ticker.onmessage = () => { if (document.hidden && online && sim) frame(performance.now(), true); };
+} catch { /* no workers: the match simply waits while the tab is hidden */ }
+
+// an invite link (…?room=ABCD) goes straight to the room
+{
+  const here = new URL(location.href);
+  const invite = here.searchParams.get('room');
+  if (invite && SERVER_URL) {
+    // so that reloading, or coming back to the menu, does not walk into the old room again
+    here.searchParams.delete('room');
+    history.replaceState(null, '', here.pathname + here.search);
+    void joinRoom(invite);
+  }
+}
 
 // ------------------------------------------------------------------ hooks for automated tests
 window.__squash = {
@@ -761,7 +1090,12 @@ window.__squash = {
     if (bestOf) settings.bestOf = bestOf;
     startMatch();
   },
-  setAutoplay: (on: boolean) => { autoplay = on ? new AIController(0, DIFFICULTY.medium, 4242) : null; },
+  setAutoplay: (on: boolean) => { autoplay = on ? new AIController(HUMAN, DIFFICULTY.medium, 4242) : null; },
+  /** Online rooms, as the lobby buttons do. */
+  createRoom: () => createRoom(),
+  joinRoom: (code: string) => joinRoom(code),
+  startOnline: () => startOnline(),
+  online: () => (online ? { role: online.role, code: online.net.code, peer: !!online.peer, rtt: Math.round(online.rtt), claims: online.claims, accepted: online.accepted, pending: !!online.pending, me: HUMAN } : null),
   setTimeScale: (n: number) => { timeScale = n; },
   /** Where the ball was drawn in the last frame. */
   ballDrawn: () => view.ballDrawn(),
