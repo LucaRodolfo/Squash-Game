@@ -114,6 +114,22 @@ body:has(#scr-title:not(.hidden)) #game { filter: drop-shadow(-.7vmin 1.2vmin 0 
 .tools button { display: flex; gap: .4em; align-items: center; padding: 3px; border: none; background: transparent; font-size: clamp(15px,2.35vmin,26px); }
 .tools button:is(:hover,:focus-visible,.padfocus) { color: var(--gold); }
 
+#scr-devlog .panel { --gutter: clamp(18px,3vw,40px); width: min(94vw, 780px); padding: 0 var(--gutter) var(--gutter); }
+#scr-devlog header {
+  position: sticky; top: 0; background: #101e50; padding: 16px var(--gutter);
+  margin-inline: calc(-1 * var(--gutter)); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between;
+}
+#scr-devlog h2 { margin: 0; }
+#scr-devlog h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; letter-spacing: 0; font: italic 800 28px var(--display); }
+#scr-devlog article:first-of-type h3 { color: var(--gold); }
+#scr-devlog small { font: 700 12px Barlow,sans-serif; letter-spacing: .1em; color: #bbd3ef; }
+#scr-devlog article + article { border-top: 1px solid var(--line); margin-top: 24px; }
+#scr-devlog ul { margin: 0; padding-left: 18px; list-style: square; }
+#scr-devlog li { color: #cee0fa; line-height: 1.45; margin-top: 12px; }
+#scr-devlog li::marker { color: var(--cyan); }
+#scr-devlog strong { color: white; margin-right: .35em; }
+
 /* Match setup, rooms and reference */
 .panel.wide { width: min(1180px,95vw); }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 4vw; }
@@ -200,6 +216,9 @@ input.name { width: 190px; }
   position: absolute; top: 0; left: 0; width: clamp(56px, 9vmin, 94px);
   color: #83eaff; fill: currentColor; filter: drop-shadow(0 1px 2px #031733bd);
 }
+#swipe-ring.boast { color: #ff982e; overflow: visible; }
+#swipe-ring text { display: none; }
+#swipe-ring.boast text { display: block; font: italic 900 22px var(--display); stroke: var(--ink); stroke-width: 4; paint-order: stroke; }
 #swipe-ring circle { stroke: currentColor; opacity: .78; }
 #swipe-ring.ready circle { stroke: #45ff88; opacity: 1; stroke-width: 4; }
 #swipe-ring .selected {

@@ -1,4 +1,4 @@
-import { PAD_NAMES, PadKind } from './gamepad';
+import { BOAST_BUTTON, PAD_NAMES, PadKind } from './gamepad';
 import { version } from '../package.json';
 import { DIFFICULTY, Difficulty } from './sim/ai';
 import { Sim } from './sim/sim';
@@ -64,23 +64,26 @@ const KEY = 'squash-settings-v3';
 const LEGEND_KEYS = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge, release to hit &nbsp; <kbd>Hold left click</kbd> aim, release to hit &nbsp; <kbd>Q</kbd> drop &nbsp; <kbd>E</kbd> lob &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
 const legendPad = (kind: PadKind, swipe: boolean): string => {
   const n = PAD_NAMES[kind];
-  return `<kbd>Left stick</kbd> sprint &nbsp; <kbd>${n.rt}</kbd> shuffle &nbsp; <kbd>${n.a}</kbd> lunge, release to hit &nbsp; <kbd>Hold ${n.lt}</kbd> + <kbd>Right stick</kbd> ${swipe ? 'flick to select, release to hit &nbsp; Left/right rail, up lob, down drop / smash' : `aim, release to hit &nbsp; <kbd>${n.x}</kbd> drop &nbsp; <kbd>${n.b}</kbd> lob`} &nbsp; <kbd>${n.y}</kbd> let &nbsp; <kbd>${n.menu}</kbd> pause`;
+  return `<kbd>Left stick</kbd> sprint &nbsp; <kbd>${n.lt}</kbd> shuffle &nbsp; <kbd>${n.a}</kbd> lunge, release to hit &nbsp; <kbd>Hold ${n.rt}</kbd> + tilt <kbd>Right stick</kbd>, release stick to hit &nbsp; ${swipe ? `<kbd>${n[BOAST_BUTTON[kind]]}</kbd> boast` : `<kbd>${n.x}</kbd> drop &nbsp; <kbd>${n.b}</kbd> lob`} &nbsp; <kbd>${n.y}</kbd> let &nbsp; <kbd>${n.menu}</kbd> pause`;
 };
 /** The controller section of How to play, with the buttons named as they are on that pad. */
 const howtoPad = (kind: PadKind): string => {
   const n = PAD_NAMES[kind];
   const other = kind === 'xbox'
-    ? `PlayStation controllers work the same way: <kbd>✕</kbd> lunge, <kbd>☐</kbd> drop, <kbd>○</kbd> lob, <kbd>L2</kbd> hit, <kbd>R2</kbd> shuffle. Press a button on one and these prompts switch to its names.`
-    : `Xbox controllers work the same way: <kbd>A</kbd> lunge, <kbd>X</kbd> drop, <kbd>B</kbd> lob, <kbd>LT</kbd> hit, <kbd>RT</kbd> shuffle.`;
+    ? `PlayStation controllers work the same way: <kbd>✕</kbd> lunge, <kbd>☐</kbd> drop, <kbd>○</kbd> lob, <kbd>R2</kbd> hit, <kbd>L2</kbd> shuffle. Press a button on one and these prompts switch to its names.`
+    : `Xbox controllers work the same way: <kbd>A</kbd> lunge, <kbd>X</kbd> drop, <kbd>B</kbd> lob, <kbd>RT</kbd> hit, <kbd>LT</kbd> shuffle.`;
   return `
   <h3>${kind === 'ps' ? 'PlayStation controller' : 'Xbox controller'}</h3>
   <div class="grid">
     <span><kbd>Left stick</kbd></span><span>Sprint (push gently to run slower)</span>
-    <span>hold <kbd>${n.rt}</kbd></span><span>Shuffle</span>
-    <span>release <kbd>${n.rt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
+    <span>hold <kbd>${n.lt}</kbd></span><span>Shuffle</span>
+    <span>release <kbd>${n.lt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
     <span><kbd>${n.a}</kbd></span><span>Lunge, let go to hit. On a serve: stop the timing bar</span>
-    <span>hold <kbd>${n.lt}</kbd></span><span>Flick the <kbd>Right stick</kbd> in any of eight directions or leave it centred for a straight drive. Flick again to change your shot. For serves and precision aiming, steer the target instead. Release <kbd>${n.lt}</kbd> to swing</span>
-    <span>hold <kbd>${n.x}</kbd> &nbsp; <kbd>${n.b}</kbd></span><span>Precision and serves only. Drop &nbsp;/&nbsp; lob, held as you release <kbd>${n.lt}</kbd></span>
+    <span>hold <kbd>${n.rt}</kbd></span><span>Ready your racket. Tilt the right stick and let it spring back to swing. Release <kbd>${n.rt}</kbd> before tilting for a straight drive or centred serve. Release it while tilted to cancel.</span>
+    <span>Right stick</span><span>Pick one of eight swipe directions. In precision mode and on serves, steer the target and release the stick to hit. Pull the trigger again for each shot.</span>
+    <span>tap <kbd>${n[BOAST_BUTTON[kind]]}</kbd></span><span>While ready in swipe mode, select a boast. Tap again to cancel.</span>
+    <span>tap <kbd>${n.x}</kbd></span><span>Select a precision drop or short serve.</span>
+    <span>tap <kbd>${n.b}</kbd></span><span>While ready in precision mode or on serve, select a lob.</span>
     <span><kbd>${n.y}</kbd></span><span>"Let, please"</span>
     <span><kbd>${n.lb}</kbd> &nbsp; <kbd>${n.rb}</kbd></span><span>Switch service box</span>
     <span><kbd>${n.menu}</kbd> &nbsp; <kbd>${n.view}</kbd></span><span>Pause &nbsp;/&nbsp; fullscreen</span>
@@ -128,8 +131,42 @@ export interface RoomView {
   canStart: boolean;
 }
 
-type ScreenName = 'title' | 'menu' | 'setup' | 'howto' | 'settings' | 'pause' | 'interval' | 'over' | 'join' | 'room' | 'notice';
-const SCREENS: ScreenName[] = ['title', 'menu', 'setup', 'howto', 'settings', 'pause', 'interval', 'over', 'join', 'room', 'notice'];
+const SCREENS = ['title', 'menu', 'setup', 'howto', 'devlog', 'settings', 'pause', 'interval', 'over', 'join', 'room', 'notice'] as const;
+type ScreenName = typeof SCREENS[number];
+
+// Newest first. Keep past version labels intact when adding a release.
+const devLog = [
+  {
+    title: 'Version 0.1.1', date: '18 Dec 2026',
+    changes: [
+      ['Controller timing', 'Hold RT/R2, tilt the right stick and let it spring back to swing. Release the trigger first to cancel, or release it without tilting for a straight shot or centred serve. Shuffle with LT/L2.'],
+      ['Swipe boasts', 'Hold right click, swipe and release to boast. With the racket ready on controller, tap RB on Xbox or Square on PlayStation. Tap again to cancel the boast.'],
+      ['Choosing a wall', 'Swipe left or right for a standard boast, up to defend or down to attack. Diagonals pick both height and wall. Without sideways input, the ball banks off the nearer wall.'],
+      ['Shot feedback', 'An orange ring marks a boast. The green arrow shows your swipe, and the hint names the first wall.'],
+      ['Training', 'Three new boast drills bring the tutorial to 27 lessons. Prompts switch between mouse and keyboard, Xbox and PlayStation as you play.'],
+      ['Dev Log', 'Open this screen from the main menu to follow each update.'],
+    ],
+  },
+  {
+    title: 'Version 0.1.0', date: '18 Dec 2026',
+    changes: [
+      ['Controller aiming', 'Hold LT/L2, flick the right stick in one of eight directions, then release the trigger to swing. Shuffle moved to RT/R2.'],
+      ['Guided practice', 'Learn movement, stamina and shot selection in 24 lessons. Finish by winning three points against the easy bot.'],
+      ['Shot accuracy', 'Rails now clear the tin more consistently near the front wall. Shuffling helps steady your shots, and lunges keep their own accuracy rules.'],
+      ['Ball prediction', 'You can hide the prediction line and keep the ball trail. In online matches, one lobby setting applies to both players.'],
+      ['On court', 'Sparks at your feet show when you nail a shuffle boost. Players also have a new white racket.'],
+    ],
+  },
+  {
+    title: 'Early builds', date: '17–18 Dec 2026',
+    changes: [
+      ['First matches', 'Added singles matches against the AI and private rooms with four-letter codes.'],
+      ['Swipe aiming', 'Added mouse swipes for rails, lobs, drops and overhead smashes. Serves start with the precision target centred on the front wall.'],
+      ['Footwork', 'Added timed direction changes for a speed boost, updated swing animations and moved stamina bars under player names.'],
+      ['New look', 'Introduced character selection, cel shading and the 11–0 bagel title screen.'],
+    ],
+  },
+];
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -146,6 +183,7 @@ const icons = {
   create: 'M10 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8M3 21v-2c0-5 13-5 13 0v2M20 8v6m-3-3h6',
   join: 'M12 4h8v16h-8M2 12h13m-5-5 5 5-5 5',
   guide: 'M3 4h6l3 2 3-2h6v15h-6l-3 2-3-2H3zM12 6v15',
+  log: 'M3 12a9 9 0 1 0 2-6L3 8M3 3v5h5M12 7v5l4 2',
   settings: 'M3 6h5m4 0h9M3 12h12m4 0h2M3 18h4m4 0h10M8 4h4v4H8zM15 10h4v4h-4zM7 16h4v4H7z',
   full: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
   quit: 'M12 2v10M6 6a9 9 0 1 0 12 0',
@@ -184,6 +222,7 @@ export class UI {
     <span id="en${i}"></span><div class="track" id="et${i}"><i id="e${i}"></i></div>
   </div>`).join('')}
   <svg id="swipe-ring" class="hidden" viewBox="0 0 100 100" aria-hidden="true">
+    <text x="50" y="118" text-anchor="middle">BOAST</text>
     <circle cx="50" cy="50" r="26" fill="none" stroke-width="3"/>
     ${['up', 'up-right', 'right', 'down-right', 'down', 'down-left', 'left', 'up-left'].map((dir, i) =>
       `<path data-direction="${dir}" transform="rotate(${45 * i} 50 50)" d="M39 21 50 2 61 21 50 17Z"/>`
@@ -229,12 +268,21 @@ export class UI {
     <button data-act="create-room" class="online-only">${icon('create')}Create room <small>Online</small></button>
     <button data-go="join" class="online-only">${icon('join')}Join room <small>Online</small></button>
     <button data-go="howto">${icon('guide')}How to play</button>
+    <button data-go="devlog">${icon('log')}Dev Log <small>v${version}</small></button>
   </div>
   <div class="tools">
     <button data-go="settings">${icon('settings')}Settings</button>
     <button data-act="fullscreen">${icon('full')}Fullscreen</button>
     <button data-act="quit">${icon('quit')}Quit</button>
   </div>
+</div></div>
+
+<div class="screen hidden" id="scr-devlog"><div class="panel">
+  <header><h2>Dev Log</h2><button class="primary" data-go="menu">Back</button></header>
+  ${devLog.map(entry => `<article>
+    <h3>${entry.title}<small>${entry.date}</small></h3>
+    <ul>${entry.changes.map(([label, detail]) => `<li><strong>${label}</strong> ${detail}</li>`).join('')}</ul>
+  </article>`).join('')}
 </div></div>
 
 <div class="screen hidden" id="scr-setup"><div class="panel wide">
@@ -264,7 +312,7 @@ export class UI {
         <button class="card" data-len="5"><b>Best of 5</b><small>First to 3 games</small></button>
       </div>
       ${aimingChoice}
-      <small class="note swipe-guide">Hold left click and swipe, or hold LT/L2 and flick the right stick. Release to hit. Left or right picks a rail. Swipe up to lob or down to drop. Down smashes overhead balls.</small>
+      <small class="note swipe-guide">Hold left click and swipe, or hold RT/R2 and tilt the right stick. Release the mouse button or stick to hit. Left or right picks a rail. Swipe up to lob or down to drop. Down smashes overhead balls. For a boast, use right click instead of left click or tap RB on Xbox or Square on PlayStation while ready.</small>
     </div>
   </div>
   <div class="row end"><button data-go="menu">Back</button><button class="primary" data-act="start">Start match</button></div>
@@ -284,6 +332,15 @@ export class UI {
   <h3>Swipe aiming</h3>
   <p>Hold <kbd>Left click</kbd> to ready the racket. Swipe left or right for a rail, up for a lob or down for a drop. If you make contact overhead, a down swipe becomes a <b>powered smash</b>. Swipe diagonally to pick a side or straight down to stay in your lane.</p>
   <p>A green arrow shows your direction. No highlight means straight ahead. Release as the ring turns green, with the ball beside you and slightly ahead. Reaching, swinging early or letting it pass reduces accuracy.</p>
+  <h3>Swipe boasts</h3>
+  <p>To hit a side wall first, hold <kbd>Right click</kbd> to ready the racket, swipe and release right click to swing. On controller, hold RT/R2, tap Xbox <kbd>RB</kbd> or PlayStation <kbd>Square</kbd>, then tilt and release the right stick. The orange arrows and BOAST label confirm the modifier.</p>
+  <div class="grid">
+    <span>Left / right</span><span>Standard boast off that wall towards the opposite front corner.</span>
+    <span>Up</span><span>High defensive boast to buy time to recover.</span>
+    <span>Down</span><span>Low attacking boast towards the nick, even overhead. Mistiming it risks hitting the tin.</span>
+    <span>Diagonal</span><span>Choose the first wall and height together. Up-left defends off the left wall.</span>
+    <span>No sideways input</span><span>The nearer wall is selected at contact. No swipe gives a standard boast.</span>
+  </div>
   <h3>Precision aiming</h3>
   <p>Every serve uses precision aiming. The target starts at the centre of the front wall. Aim above the service line and land in the opposite back quarter.</p>
   <div class="grid">
@@ -585,6 +642,7 @@ export class UI {
       el('scr-' + n).classList.toggle('hidden', n !== name);
     }
     if (name === 'settings') this.syncSettings();
+    if (name === 'devlog') el('scr-devlog').querySelector('.panel')!.scrollTop = 0;
   }
 
   servePrompts(serving: boolean): void {
@@ -621,7 +679,7 @@ export class UI {
       write('coach-line', prediction ? 'On' : 'Off');
       write('coach-bounce', landing ? 'On' : 'Off');
     }
-    let tip = t.lesson.tip;
+    let tip = this.pad && t.lesson.padTip ? t.lesson.padTip : t.lesson.tip;
     if (t.match && s.phase === 'live') {
       tip = s.toPlay === 0
         ? 'Return before the second bounce. Press {let} to request a let if blocked.'
@@ -630,8 +688,8 @@ export class UI {
     const n = PAD_NAMES[this.padKind];
     const controls: Record<string, string> = this.pad ? {
       pause: n.menu, move: 'the left stick', forward: 'Push forward', left: 'left', right: 'push right',
-      stepRight: 'the left stick', shuffle: n.rt, aim: n.lt, pointer: 'right stick',
-      swipe: 'push the right stick', action: n.a, drop: n.x, lob: n.b, let: n.y,
+      stepRight: 'the left stick', shuffle: n.lt, aim: n.rt, pointer: 'right stick',
+      swipe: 'tilt the right stick', action: n.a, boast: n[BOAST_BUTTON[this.padKind]], drop: n.x, lob: n.b, let: n.y,
     } : {
       pause: 'Esc', move: 'WASD', forward: 'Hold W', left: 'A', right: 'press D', stepRight: 'D',
       shuffle: 'Shift', aim: 'left click', pointer: 'mouse', swipe: 'swipe',
@@ -643,7 +701,7 @@ export class UI {
 
   /** Switch the on-screen prompts between keyboard/mouse and controller. */
   private updateLegend(pad: boolean, kind: PadKind): void {
-    const swipe = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge &nbsp; <kbd>Hold left click</kbd> swipe, release to hit &nbsp; <kbd>← →</kbd> rail &nbsp; <kbd>↑</kbd> lob &nbsp; <kbd>↓</kbd> drop / smash &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
+    const swipe = '<kbd>W A S D</kbd> sprint &nbsp; <kbd>Shift</kbd> shuffle &nbsp; <kbd>Space</kbd> lunge &nbsp; <kbd>Hold left click</kbd> swipe, release to hit &nbsp; <kbd>← →</kbd> rail &nbsp; <kbd>↑</kbd> lob &nbsp; <kbd>↓</kbd> drop / smash &nbsp; <kbd>Right click</kbd> boast &nbsp; <kbd>R</kbd> let &nbsp; <kbd>Esc</kbd> pause';
     el('legend').innerHTML = pad ? legendPad(kind, this.settings.aimMode === 'swipe') : this.settings.aimMode === 'swipe' ? swipe : LEGEND_KEYS;
   }
 
@@ -752,12 +810,13 @@ export class UI {
     place(el('tag1'), x1, y1);
   }
 
-  swipeRing(swipe: Swipe | null, pos: ScreenPoint | null, ready: boolean): void {
+  swipeRing(swipe: Swipe | null, pos: ScreenPoint | null, boast: boolean, ready: boolean): void {
     const ring = el('swipe-ring');
     ring.classList.toggle('hidden', !swipe || !pos);
     if (!swipe || !pos) return;
     ring.style.transform = `translate3d(${(1 + pos.x) * 50}vw,${(1 - pos.y) * 50}vh,0) translate(-50%,-50%)`;
     ring.classList.toggle('ready', ready);
+    ring.classList.toggle('boast', boast);
     ring.dataset.lane = String(swipe.lane);
     ring.dataset.shot = swipe.shot;
     const vertical = swipe.shot === 'lob' ? 'up' : swipe.shot === 'drop' ? 'down' : '';

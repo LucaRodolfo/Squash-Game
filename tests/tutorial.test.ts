@@ -43,6 +43,17 @@ describe('tutorial', () => {
     expect(t.passed).toBe(false);
   });
 
+  it('requires the right wall, boast style and a legal bounce in each swipe drill', () => {
+    for (const id of ['bank', 'defend', 'attack']) for (const correct of [true, false]) {
+      const { t, s } = practice(id);
+      for (let i = 0; i < 500 && !s.inReach(0); i++) t.step(s, { ...emptyInput(), ready: true });
+      t.step(s, { ...emptyInput(), swing: correct ? 'boast' : 'drive', swipe: t.lesson.lane, boast: correct ? t.lesson.boast : undefined });
+      for (let i = 0; i < 1500 && !t.feedback; i++) t.step(s, emptyInput());
+      expect(t.feedback).toBeTruthy();
+      expect(t.passed, id + ' ' + t.feedback).toBe(correct);
+    }
+  });
+
   it('requires a timed power serve and a legal landing', () => {
     for (const [power, y, ok] of [[false, SERVE_AIM_Y, false], [true, 1, false], [true, SERVE_AIM_Y, true]] as const) {
       const { s, t } = practice('power');

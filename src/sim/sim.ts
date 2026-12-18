@@ -2,7 +2,7 @@
 // Deterministic and fixed-timestep; has no rendering or browser dependencies.
 import { BallState, Contact, newBall, stepBall } from './ball';
 import type { Pose } from './online';
-import { Lane, rallySwipeType, swipeError, swipeShot } from './swipe';
+import { Boast, swipeBoast, Lane, rallySwipeType, swipeError, swipeShot } from './swipe';
 import {
   BALL_R, BODY_HIT_R, Box, COURT, DT, LUNGE_DIST, LUNGE_SPEED, PLAYER_H, PLAYER_R, REACH, REACH_MAX_Y, REACH_MIN_Y, SHUFFLE_FACTOR,
   CUT_DURATION, SWING_END, SWING_START, SWING_TOTAL, boxSide,
@@ -21,6 +21,7 @@ const other = (i: Idx): Idx => (i === 0 ? 1 : 0);
 
 export interface Input {
   swipe?: Lane;
+  boast?: Boast;
   mx: number; // -1 left .. +1 right
   mz: number; // -1 towards the front wall .. +1 towards the back wall
   swing: ShotType | null; // set on the step the swing starts
@@ -53,6 +54,7 @@ export const emptyInput = (): Input => ({ mx: 0, mz: 0, swing: null, aimX: 0, ai
 
 export interface PlayerState {
   swingSwipe?: Lane;
+  swingBoast?: Boast;
   cut: number; // seconds remaining in the timed shuffle push-off
   name: string;
   x: number;
@@ -699,6 +701,7 @@ export class Sim {
         pl.swingTarget = inp.target ? clone(inp.target) : null;
         pl.swingRail = !!inp.rail;
         pl.swingSwipe = inp.swipe;
+        pl.swingBoast = inp.swipe !== undefined ? inp.boast : undefined;
         pl.swingHit = false;
         if (isStriker) {
           this.attempts[i]++;
@@ -806,8 +809,13 @@ export class Sim {
     let v: V3;
     let timing = 0;
     if (pl.swingSwipe !== undefined) {
-      pl.swingShot = rallySwipeType(pl.swingShot, p.y);
-      v = swipeShot(pl.swingShot, pl.swingSwipe, pl.x, p, this.ball.heat, pl.driveSpeed);
+      if (pl.swingBoast) {
+        pl.swingShot = 'boast';
+        v = swipeBoast(pl.swingBoast, pl.swingSwipe, p, this.ball.heat, pl.driveSpeed);
+      } else {
+        pl.swingShot = rallySwipeType(pl.swingShot, p.y);
+        v = swipeShot(pl.swingShot, pl.swingSwipe, pl.x, p, this.ball.heat, pl.driveSpeed);
+      }
       timing = swipeError(pl, p, this.ball.v);
     } else {
       v = pl.swingFn?.(p, this.ball.heat) ?? pl.swingVel ?? (pl.swingTarget
@@ -820,7 +828,7 @@ export class Sim {
     const sigma = pl.sigma * stance * (1 + 3.2 * (1 - q) * (1 - q))
       + timing * (0.038 + 0.025 * (1 - q));
     pl.lungeBonus = 0;
-    v = perturb(v, sigma, this.rng);
+    v = perturb(v, pl.swingBoast === 'attacking' ? sigma * 1.15 : sigma, this.rng);
     this.launchHit(i, v, pl.swingShot);
   }
 

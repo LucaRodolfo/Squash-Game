@@ -91,7 +91,7 @@ the server and compares the two screens.
 
 ## Tutorial
 
-Choose **Tutorial** on the main menu for 24 guided lessons. Sprint, shuffle, time a reversal and
+Choose **Tutorial** on the main menu for 27 guided lessons. Sprint, shuffle, time a reversal and
 recover stamina on the T. Hold the racket ready to start each ball feed. Practice slows the ball
 near contact, checks your shot and repeats the drill if you miss. You’ll practise volleys,
 one-bounce returns, rails, drops, lobs, diagonal shots, overhead smashes, lunges, precision
@@ -110,9 +110,10 @@ restart the tutorial or return to the menu. Leaving the tutorial clears your pro
 | `W` `A` `S` `D` | Sprint. Uses endurance |
 | Hold `Shift` | Shuffle: half speed, uses no endurance, faces the front wall |
 | `Space` | While serving: stop the timing bar for a power serve. In a rally: press to lunge to the ball when it is just beyond reach, let go to hit it |
-| Hold left mouse button | Ready the racket and aim. Release to swing |
+| Hold left mouse button | Ready the racket. Release without tilting for a straight shot. Release while tilted to cancel |
 | Swipe left / right | Left / right rail |
 | Swipe up / down | Lob / drop or overhead smash. Add sideways movement to select a side |
+| Hold right click, swipe and release | Boast off a side wall |
 | Hold `Q` while releasing in Precision aiming | Drop shot (short serve) |
 | Hold `E` while releasing in Precision aiming | Lob (lob serve) |
 | `R` | "Let, please": stop and ask the referee |
@@ -129,20 +130,21 @@ buttons, and switch back when you touch the keyboard or mouse. Both work at the 
 | Input | Action |
 |---|---|
 | Left stick (or D-pad) | Sprint. A light push runs slower |
-| Hold `RT` | Shuffle |
+| Hold `LT` | Shuffle |
 | `A` | Lunge, let go to hit. While serving: stop the timing bar for a power serve |
-| Hold `LT` | Ready the racket and aim. Release to swing |
-| Right stick | While holding `LT`, flick left/right for rails, up for lobs, down for drops or overhead smashes, or diagonally to pick a side. The last direction stays selected. No flick gives a straight drive. On serves and in precision mode, steer the target |
-| Hold `X` while releasing `LT` | Precision drop shot (short serve) |
-| Hold `B` while releasing `LT` | Precision lob (lob serve) |
+| Hold `RT` | Ready the racket. Release without tilting for a straight shot. Release while tilted to cancel |
+| Right stick | While holding `RT`, tilt left/right for rails, up for lobs, down for drops or overhead smashes, or diagonally to pick a side. On serves and in precision mode, steer the target. Release the stick to swing |
+| Tap `RB` while holding `RT` | Swipe boast (Square on PlayStation) |
+| Tap `X` while holding `RT` | Precision drop or short serve |
+| Tap `B` while holding `RT` | Precision lob (lob serve) |
 | `Y` | "Let, please" |
 | `LB` or `RB` | Switch service box, when you may choose |
 | `Menu` (Start) | Pause / resume |
 | `View` (Back) | Fullscreen on or off |
 | In menus | D-pad or left stick to move, `A` to select, `B` to go back, left/right to change a slider |
 
-**PlayStation controllers** (DualShock 4, DualSense) use the same binds by position, and the on-screen
-prompts show their names: `✕` lunge, `☐` drop, `○` lob, `△` let, `L2` hit, `R2` shuffle, `L1`/`R1` switch
+**PlayStation controllers** (DualShock 4, DualSense) use the same binds by position except for swipe boasts, and the on-screen
+prompts show their names: `✕` lunge, `☐` drop, `○` lob, `△` let, `R2` hit, `L2` shuffle, `L1`/`R1` switch
 box, `Options` pause, `Share`/`Create` fullscreen.
 
 The controller buzzes briefly when your racket meets the ball, harder for a harder shot (Chrome and
@@ -152,11 +154,16 @@ the top of the screen says when a controller connects or disconnects.
 The aim sensitivity setting also scales the right stick. Stick speed and deadzone are
 `STICK_YAW_PER_S` / `STICK_HEIGHT_PER_S` in `src/main.ts` and `STICK_DEADZONE` in `src/gamepad.ts`.
 
-**Swipe aiming** is the default for the mouse. Change it in match setup, the online room or
-Settings. Controllers keep their right-stick precision controls. Hold left click and move
+**Swipe aiming** is the default for mouse and controller. Change it in match setup, the online room or
+Settings. On controller, hold `RT` or `R2`, tilt the right stick and let it spring back to swing. Hold left click and move
 relative to where you pressed. One of eight arrows around the ball turns green to show your direction. No highlight means straight ahead.
 For example, up and right makes a right lob. Move back to the starting point for a straight
 drive. Without sideways movement the target lane follows your player until contact.
+
+**Swipe boasts.** Hold right click to ready a boast, swipe and release right click to swing. On controller, hold `RT` or `R2`, tap Xbox `RB` or PlayStation `Square`, then tilt and release the stick. Look for the orange arrows and BOAST label. Left or right picks the first
+wall. No horizontal input picks the nearer wall at contact. No swipe plays a standard boast.
+Swipe up for a high defensive boast, down for a low attacking boast (even overhead), or
+diagonally to choose both height and wall. On controller, tap the modifier again to cancel it.
 
 **Overhead smash.** During a rally, swipe down and make contact above 1.9 m to smash the ball
 low against the front wall at 130% of your drive speed. Down-left and down-right aim the smash
@@ -210,7 +217,7 @@ top speed. Opponents have endurance too.
 
 **Timed direction change.** During a rally, hold `Shift` and `A` to shuffle left.
 Release `Shift` and switch from `A` to `D` to sprint right with a boost. On a controller,
-release `RT` or `R2` and turn the stick sharply. You can turn up to 180 ms after releasing
+release `LT` or `L2` and turn the stick sharply. You can turn up to 180 ms after releasing
 shuffle or up to 90 ms before it. Your player plants a foot and pushes off. The target
 speed rises by up to 22% and returns to normal over 0.2 seconds. Allow 0.65 seconds between boosts.
 

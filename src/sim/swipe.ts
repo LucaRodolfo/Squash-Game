@@ -1,10 +1,34 @@
 import { BALL_R, COURT, G, OVERHEAD_Y, SWING_END, SWING_START } from './constants';
 import { WALL_TANGENT, wallRestitution } from './ball';
 import { V3, clamp } from './math';
-import { ShotType, aimAtPoint, driveToTarget, landing, railAimHeight, shotToTarget } from './shots';
+import { ShotType, aimFrontWall, launchToward, aimAtPoint, driveToTarget, landing, railAimHeight, shotToTarget } from './shots';
 
 export type Lane = -1 | 0 | 1;
 export interface Swipe { lane: Lane; shot: 'drive' | 'drop' | 'lob' }
+
+export type Boast = 'standard' | 'attacking' | 'defensive';
+export function boastStyle(shot: Swipe['shot']): Boast {
+  return shot === 'lob' ? 'defensive' : shot === 'drop' ? 'attacking' : 'standard';
+}
+
+export function boastSide(lane: Lane, x: number): 'left' | 'right' {
+  return (lane || x) < 0 ? 'left' : 'right';
+}
+
+/** Pick the wall from the actual contact, then solve the bank accounting for drag and heat. */
+export function swipeBoast(style: Boast, lane: Lane, p: V3, heat: number, speed: number): V3 {
+  const via = boastSide(lane, p.x);
+  const side = via === 'left' ? -1 : 1;
+  const attack = style === 'attacking', high = style === 'defensive';
+  const height = high ? 2.15 : COURT.TIN + (attack ? 0.19 : 0.55);
+  const pace = clamp(speed * (high ? 0.64 : attack ? 0.88 : 0.76), 17, 31);
+  // A low or deep contact spends longer in flight after the front wall.
+  // Leave more room for the ball to travel across to the opposite nick.
+  const across = clamp(1.25 + 0.7 * (p.y - 1) - 0.1 * (p.z - 5), 0.2, 2.45);
+  const tx = -side * (high ? 0.35 : attack ? across : across * 0.65);
+  return aimFrontWall(p, heat, tx, height, pace, via)
+    ?? launchToward(p, { x: 2 * side * COURT.HW - tx, y: height + 0.35, z: BALL_R }, pace);
+}
 
 export function rallySwipeType(shot: ShotType, height: number): ShotType {
   return shot === 'drop' && height > OVERHEAD_Y ? 'smash' : shot;

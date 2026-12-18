@@ -1,5 +1,5 @@
 import { Sound } from './audio';
-import { PAD_NAMES } from './gamepad';
+import { BOAST_BUTTON, PAD_NAMES } from './gamepad';
 import { InputManager } from './input';
 import { PadMenu } from './padmenu';
 import { AimView, View } from './render/view';
@@ -13,7 +13,7 @@ import { Net, SERVER_URL } from './net';
 import { Claim, HOST_EVENTS, Pose, Snapshot, applySnapshot, judgeClaim, poseOf, takeSnapshot } from './sim/online';
 import { Idx, Input, Sim, SimEvent, T_SPOT, emptyInput } from './sim/sim';
 import { Tutorial } from './sim/tutorial';
-import { Lane, Swipe, rallySwipeType, readSwipe } from './sim/swipe';
+import { Boast, boastSide, boastStyle, Lane, Swipe, rallySwipeType, readSwipe } from './sim/swipe';
 import { Settings, Stats2, UI, loadSettings, statEffects } from './ui';
 
 declare global {
@@ -97,7 +97,9 @@ const input = new InputManager({
   },
 });
 /** Aim: a direction from the player (yaw) and a height on whichever wall that direction meets. */
-const aim = { holding: false, yaw: 0, h: 1.3, centred: false, dx: 0, dy: 0, swipe: null as Swipe | null };
+const aim = {
+  source: 'left' as 'left' | 'right' | 'pad', tilted: false, modifier: null as 'drop' | 'lob' | null,
+  holding: false, yaw: 0, h: 1.3, centred: false, dx: 0, dy: 0, swipe: null as Swipe | null };
 /**
  * Shuffling or lunging lines up a rail: the aimpoint goes straight ahead of the player on the
  * front wall (same distance from the side wall as the player), at the ball's height right now.
@@ -127,6 +129,7 @@ function qtePress(): void {
 }
 let qSwing: ShotType | null = null;
 let qSwipe: Lane | undefined;
+let qBoast: Boast | undefined;
 let qTarget: { x: number; y: number; z: number } | null = null;
 let qLet = false;
 let qBox = false;
@@ -275,19 +278,30 @@ function currentAim(): AimPoint | null {
   return aimPointFrom(pl.x, pl.z, aim.yaw, aim.h);
 }
 
+function boastSelected(): boolean {
+  return aim.source === 'right' || (aim.source === 'pad' && aim.modifier === 'drop');
+}
+
 function shotMode(): ShotType {
+  if (aim.source === 'pad' && aim.holding) return aim.modifier ?? 'drive';
   if (aim.holding && aim.swipe) return aim.swipe.shot;
   return input.dropHeld() ? 'drop' : input.lobHeld() ? 'lob' : 'drive';
 }
 
-function beginAim(mode = settings.aimMode): void {
-  if (!playable() || !sim || tutorial?.settings) return;
+function beginAim(mode = settings.aimMode, source: typeof aim.source = 'left'): void {
+  if (aim.holding || !playable() || !sim || tutorial?.settings) return;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN;
   if (sim.phase !== 'live' && !serving) return;
+  const swipe = !serving && (tutorial && !tutorial.match ? tutorial.swipe : mode === 'swipe');
+  if (source === 'right' && !swipe) return;
   aim.holding = true;
+  aim.source = source;
+  const pad = source === 'pad';
+  aim.tilted = false;
+  const modifierButton = swipe ? BOAST_BUTTON[input.padKind] : 'x';
+  aim.modifier = pad && input.pad.held[modifierButton] ? 'drop' : pad && !swipe && input.pad.held.b ? 'lob' : null;
   aim.dx = aim.dy = 0;
-  const swipe = tutorial && !tutorial.match ? tutorial.swipe : mode === 'swipe';
-  aim.swipe = !serving && swipe ? readSwipe(0, 0) : null;
+  aim.swipe = swipe ? readSwipe(0, 0) : null;
   if (lock.live) lock.aimed = true; // a click during a lunge takes over from the lock-on
   // Serve from either box with the crosshair at the centre of the front wall.
   const pl = sim.players[HUMAN];
@@ -306,13 +320,16 @@ function beginAim(mode = settings.aimMode): void {
 
 function releaseAim(type?: ShotType): void {
   if (!aim.holding) return;
+  const shot = type ?? aim.swipe?.shot ?? shotMode();
   aim.holding = false;
   const power = qte.active && qte.result === 'hit';
   qte.active = false;
   const a = currentAim();
   if ((!a && !aim.swipe) || !playable()) return;
-  qSwing = type ?? aim.swipe?.shot ?? shotMode();
+  qSwing = shot;
   qSwipe = aim.swipe?.lane;
+  qBoast = aim.swipe && boastSelected() ? boastStyle(aim.swipe.shot) : undefined;
+  if (qBoast) qSwing = 'boast';
   qTarget = a?.p ?? null;
   qRail = !aim.swipe && aim.centred;
   qPower = power;
@@ -336,7 +353,7 @@ function pauseOrBack(): void {
 function lungePress(): void {
   if (qte.active && aim.holding) qtePress(); else { qLunge = true; lock.wantLunge = true; }
 }
-/** Shift / right trigger going down while the racket is ready: line up a rail. */
+/** Shift / left trigger going down while the racket is ready: line up a rail. */
 function shufflePress(): void {
   qShuffle = true; // retain a quick tap even if released before the next simulation step
   if (aim.holding && sim && sim.phase === 'live') railAim();
@@ -383,18 +400,31 @@ function handlePad(dt: number): void {
     if (pad.pressed.has('a')) qSkip = true;
     return;
   }
-  if (pad.pressed.has('lt')) beginAim();
-  // Keep the last deliberate flick through spring-back, including a flick on release.
-  if (aim.holding && aim.swipe && Math.hypot(pad.rx, pad.ry) >= 0.35) {
-    aim.swipe = readSwipe(pad.rx * 80, pad.ry * 80);
+  if (pad.pressed.has('rt')) beginAim(settings.aimMode, 'pad');
+  if (aim.holding && aim.source === 'pad') {
+    // Latch face buttons so the same thumb can then aim with the stick.
+    if (!pad.pressed.has('rt')) {
+      if (pad.pressed.has(aim.swipe ? BOAST_BUTTON[input.padKind] : 'x')) aim.modifier = aim.modifier === 'drop' ? null : 'drop';
+      if (!aim.swipe && pad.pressed.has('b')) aim.modifier = aim.modifier === 'lob' ? null : 'lob';
+    }
+    const tilt = Math.hypot(pad.rx, pad.ry);
+    // Separate thresholds preserve direction through spring-back and reject drift.
+    if (tilt >= (aim.swipe ? 0.35 : 0.12)) {
+      aim.tilted = true;
+      if (aim.swipe) aim.swipe = readSwipe(pad.rx * 80, pad.ry * 80);
+    }
+    if (aim.tilted && tilt <= 0.06) releaseAim();
+    else if (pad.released.has('rt')) {
+      if (!aim.tilted) releaseAim(); // straight drive or centred serve
+      else { aim.holding = false; qte.active = false; }
+    }
   }
-  if (pad.released.has('lt')) releaseAim();
   if (pad.pressed.has('a')) lungePress();
-  if (pad.pressed.has('rt')) shufflePress();
+  if (pad.pressed.has('lt')) shufflePress();
   if (pad.pressed.has('y')) qLet = true;
-  if (pad.pressed.has('lb') || pad.pressed.has('rb')) qBox = true;
+  if (sim?.phase === 'preServe' && (pad.pressed.has('lb') || pad.pressed.has('rb'))) qBox = true;
   // Precision aiming and serves use continuous stick steering.
-  if (aim.holding && !aim.swipe && (pad.rx !== 0 || pad.ry !== 0)) {
+  if (aim.holding && aim.source === 'pad' && !aim.swipe && Math.hypot(pad.rx, pad.ry) >= 0.12) {
     aim.centred = false;
     const k = settings.sensitivity * dt;
     // gentle near the centre for fine placement, full speed at the rim
@@ -463,7 +493,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('resize', () => view.resize());
 window.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('mousemove', (e) => {
-  if (!aim.holding || (e.movementX === 0 && e.movementY === 0)) return;
+  if (!aim.holding || aim.source === 'pad' || (e.movementX === 0 && e.movementY === 0)) return;
   aim.centred = false;
   const k = settings.sensitivity;
   if (aim.swipe) {
@@ -477,13 +507,13 @@ document.addEventListener('mousemove', (e) => {
 });
 document.addEventListener('mousedown', (e) => {
   sound.unlock();
-  if (e.button !== 0 || !playable()) return;
+  if ((e.button !== 0 && e.button !== 2) || !playable() || aim.holding) return;
   if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
   if (document.pointerLockElement !== canvas) lockPointer();
-  beginAim();
+  beginAim(settings.aimMode, e.button === 2 ? 'right' : 'left');
 });
 document.addEventListener('mouseup', (e) => {
-  if (e.button === 0) releaseAim();
+  if ((aim.source === 'left' && e.button === 0) || (aim.source === 'right' && e.button === 2)) releaseAim();
 });
 
 function humanInput(): Input {
@@ -784,7 +814,7 @@ function endOnline(title: string, text: string): void {
 // ------------------------------------------------------------------ match control
 /** Clear everything left over from the last match. */
 function resetForMatch(): void {
-  qSwipe = undefined;
+  qSwipe = undefined; qBoast = undefined;
   acc = 0;
   qSwing = null; qTarget = null; qLet = false; qBox = false; qSkip = false; qLunge = false; qShuffle = false;
   aim.holding = false;
@@ -995,6 +1025,10 @@ function hints(): void {
   ui.servePrompts(sim.phase === 'preServe' && sim.server === HUMAN);
   if (aim.holding && aim.swipe) {
     const { shot, lane } = aim.swipe;
+    if (boastSelected()) {
+      ui.hint(`<b>${boastStyle(shot)} boast · ${boastSide(lane, sim.ball.p.x)} wall</b>`);
+      return;
+    }
     const side = lane === 0 ? 'Straight' : lane < 0 ? 'Left' : 'Right';
     const name = shot === 'drive' ? 'rail' : rallySwipeType(shot, sim.ball.p.y);
     ui.hint(`<b>${side} ${name}</b>`);
@@ -1005,7 +1039,7 @@ function hints(): void {
       if (input.usingPad) {
         const n = PAD_NAMES[input.padKind];
         const box = sim.boxChoice ? ` &nbsp;·&nbsp; <kbd>${n.lb}</kbd> / <kbd>${n.rb}</kbd> switch box` : '';
-        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>${n.lt}</kbd>, aim above the service line with the <kbd>Right stick</kbd>, release &nbsp;·&nbsp; <kbd>${n.x}</kbd> short &nbsp;·&nbsp; <kbd>${n.b}</kbd> lob${box}`);
+        ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>${n.rt}</kbd>, aim and release the <kbd>Right stick</kbd> or release <kbd>${n.rt}</kbd> for centre &nbsp;·&nbsp; <kbd>${n.x}</kbd> short &nbsp;·&nbsp; <kbd>${n.b}</kbd> lob${box}`);
       } else {
         const box = sim.boxChoice ? ' &nbsp;·&nbsp; <kbd>Tab</kbd> switch box' : '';
         ui.hint(`<b>Your serve.</b> &nbsp;Hold <kbd>Left click</kbd>, aim above the service line, release &nbsp;·&nbsp; <kbd>Q</kbd> short &nbsp;·&nbsp; <kbd>E</kbd> lob${box}`);
@@ -1104,13 +1138,14 @@ function frame(now: number, background = false): void {
           if (!input.lungeHeld()) lock.wantLunge = false;
           if (lock.wantLunge && !lock.live && sim.phase === 'live') qLunge = true;
           lockOnSwing();
-          if (qSwing) { h.swing = qSwing; h.target = qTarget; h.power = qPower; h.rail = qRail; h.swipe = qSwipe; }
+          if (qSwing) { h.swing = qSwing; h.target = qTarget; h.power = qPower; h.rail = qRail; h.swipe = qSwipe; h.boast = qBoast; }
           qSwipe = undefined;
           qPower = false;
           h.let = qLet; h.skip = qSkip; h.lunge = qLunge;
           h.shuffle ||= qShuffle;
           qShuffle = false;
           if (qBox && sim.phase === 'preServe' && sim.server === HUMAN) h.box = sim.serveBox === 'R' ? 'L' : 'R';
+          qSwipe = undefined; qBoast = undefined;
           qSwing = null; qTarget = null; qRail = false; qLet = false; qBox = false; qSkip = false; qLunge = false;
         }
       }
@@ -1187,7 +1222,7 @@ function frame(now: number, background = false): void {
   const ballPos = sim ? view.ballScreen() : null;
   if (sim) ui.playerTags(view.playerScreen(0), view.playerScreen(1), ballPos);
   const swipe = aim.holding && playable() && !autoplay ? aim.swipe : null;
-  ui.swipeRing(swipe, ballPos, !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0);
+  ui.swipeRing(swipe, ballPos, boastSelected(), !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0);
   requestAnimationFrame((t) => frame(t));
 }
 requestAnimationFrame((t) => frame(t));

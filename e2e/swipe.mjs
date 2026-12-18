@@ -61,6 +61,13 @@ try {
   await page.mouse.move(450, 310);
   await page.mouse.down();
   await ring.waitFor({state: 'visible'});
+  await page.keyboard.down('q');
+  await page.mouse.down({button: 'right'});
+  await page.mouse.up({button: 'right'});
+  await page.waitForTimeout(80);
+  assert.equal((await state()).aim.holding, true);
+  assert.equal(await ring.evaluate(r => r.classList.contains('boast')), false);
+  await page.keyboard.up('q');
   assert.equal(await ring.locator('path').count(), 8);
   assert.deepEqual(await page.locator('.player-tag span').allTextContents(), ['P1', 'P2']);
   assert.equal(await page.locator('.player-tag .track:visible').count(), 2);

@@ -33,6 +33,9 @@ export class InputManager {
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     document.addEventListener('mousedown', () => this.useKeys());
+    document.addEventListener('mousemove', e => {
+      if (Math.hypot(e.movementX, e.movementY) >= 3) this.useKeys();
+    });
   }
 
   get usingPad(): boolean { return this.device === 'pad'; }
@@ -55,7 +58,8 @@ export class InputManager {
     const was = this.pad.connected;
     const kindBefore = this.padKind;
     if (snap) this.padKind = padKind(snap.id);
-    this.pad = readPad(snap, this.pad);
+    const prev = this.pad;
+    this.pad = readPad(snap, prev);
 
     if (!this.pad.connected) {
       if (was) {
@@ -67,7 +71,11 @@ export class InputManager {
       return;
     }
     if (!was) this.on.padConnection(true, this.padKind, false);
-    if (this.pad.active && this.device !== 'pad') {
+    // A held trigger or a drifting stick must not reclaim the prompts after a mouse click.
+    const { lx, ly, rx, ry, pressed } = this.pad;
+    const moved = (Math.hypot(lx, ly) > 0.08 && Math.hypot(lx - prev.lx, ly - prev.ly) > 0.025)
+      || (Math.hypot(rx, ry) > 0.08 && Math.hypot(rx - prev.rx, ry - prev.ry) > 0.025);
+    if ((pressed.size || moved) && this.device !== 'pad') {
       this.device = 'pad';
       this.padJustTookOver = true;
       this.on.device('pad', this.padKind);
@@ -77,8 +85,8 @@ export class InputManager {
   }
 
   // ---- what is held, whichever device it is held on
-  /** Shift, or the right trigger. */
-  shuffleHeld(): boolean { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.pad.held.rt; }
+  /** Shift, or the left trigger. */
+  shuffleHeld(): boolean { return this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.pad.held.lt; }
   /** Space, or A / Cross. */
   lungeHeld(): boolean { return this.keys.has('Space') || this.pad.held.a; }
   /** Q, or X / Square. */

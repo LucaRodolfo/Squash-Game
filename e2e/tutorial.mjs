@@ -36,9 +36,30 @@ try {
   await down('d');
   await wait(() => window.__squash.state().players[0].x > -0.55);
   await up('d'); await next('straight');
-  for (const [dx,dy,id] of [[0,0,'bounce'],[0,0,'left'],[-70,0,'right'],[70,0,'drop'],[0,70,'lob'],[0,-70,'corner'],[-70,70,'deep'],[70,-70,'smash'],[0,70,'lunge']]) {
-    await page.mouse.move(430,340); await page.mouse.down();
+  for (const [dx,dy,id] of [[0,0,'bounce'],[0,0,'left'],[-70,0,'right'],[70,0,'drop'],[0,70,'lob'],[0,-70,'corner'],[-70,70,'deep'],[70,-70,'smash'],[0,70,'bank'],[-70,0,'defend'],[0,-70,'attack'],[70,70,'lunge']]) {
+    const boast = ['defend','attack','lunge'].includes(id);
+    const button = boast ? 'right' : 'left';
+    if (id === 'defend') {
+      // Still in the first boast lesson. Switch prompts without restarting the feed.
+      await page.evaluate(() => {
+        const pad = { connected: true, mapping: 'standard', id: 'Xbox Controller', axes: [0,0,0,0],
+          buttons: Array.from({length: 17}, (_, i) => ({pressed: i === 2, value: +(i === 2)})) };
+        navigator.getGamepads = () => [pad];
+      });
+      await wait(() => document.querySelector('#coach-tip').textContent.includes('Hold RT, tap RB'));
+      await page.mouse.move(400,300);
+      await wait(() => document.querySelector('#coach-tip').textContent.includes('Hold right click'));
+      await page.evaluate(() => { navigator.getGamepads = () => []; });
+    }
+    await page.mouse.move(430,340);
+    await page.mouse.down({button});
+    if (id === 'defend') {
+      await page.mouse.down({button:'left'});
+      await page.mouse.up({button:'left'});
+      assert.equal((await state()).aim.holding, true);
+    }
     await page.mouse.move(430+dx,340+dy);
+    if (boast) await page.waitForSelector('#swipe-ring.boast .selected', {timeout: 2000});
     if (id === 'left') {
       await down('d');
       await wait(() => window.__squash.state().players[0].x > 0.65);
@@ -46,7 +67,7 @@ try {
     }
     if (id === 'drop') { await page.waitForTimeout(780); await snap('feed'); }
     await wait(() => window.__squash.state().inReach);
-    await page.mouse.up();
+    await page.mouse.up({button});
     await next(id);
   }
   await page.keyboard.press('Space');

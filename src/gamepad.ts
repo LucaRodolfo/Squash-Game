@@ -83,6 +83,7 @@ export function readPad(snap: PadSnapshot | null | undefined, prev: PadState): P
 }
 
 export type PadKind = 'xbox' | 'ps';
+export const BOAST_BUTTON = { xbox: 'rb', ps: 'x' } as const;
 
 /** PlayStation pads (DualShock, DualSense) announce themselves as Sony (USB vendor 054c) or "Wireless Controller". */
 export function padKind(id: string | null | undefined): PadKind {

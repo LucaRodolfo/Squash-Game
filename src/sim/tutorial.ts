@@ -2,14 +2,16 @@ import { DT } from './constants';
 import { newFlags } from './rules';
 import { emptyInput, Input, Sim, SimEvent, T_SPOT } from './sim';
 import type { ShotType } from './shots';
-import type { Lane } from './swipe';
+import type { Boast, Lane } from './swipe';
 
 interface Lesson {
   id: string;
   title: string;
   tip: string;
+  padTip?: string;
   shot?: ShotType;
   lane?: Lane;
+  boast?: Boast;
   serve?: boolean;
 }
 
@@ -18,23 +20,26 @@ export const lessons: Lesson[] = [
   { id: 'shuffle', title: 'Save stamina', tip: 'Hold {shuffle} and {left} to shuffle left. Shuffling saves stamina. Keep holding {shuffle} through contact for better accuracy.' },
   { id: 'cut', title: 'Push off', tip: 'Shuffle with {shuffle} + {left}. Release both and quickly {right}. Gold sparks at your feet mean you got the speed boost.' },
   { id: 'recover', title: 'Recover on the T', tip: 'Move into the gold circle and stop for a second. Rest or shuffle here during rallies to regain stamina. Tired players run slower.' },
-  { id: 'straight', title: 'Straight volley', tip: 'Hold {aim} for a feed. Keep the {pointer} still. Release when the ring turns green to hit before the bounce. That’s a volley.', shot: 'drive', lane: 0 },
-  { id: 'bounce', title: 'Move to the ball', tip: 'Hold {aim}. As the feed starts, take a step right using {stepRight}. Release on green after one bounce. A second bounce loses the point.', shot: 'drive', lane: 0 },
-  { id: 'left', title: 'Left rail', tip: 'Hold {aim} and {swipe} left. The green arrow picks your lane. Release on green to send the ball down the left wall.', shot: 'drive', lane: -1 },
-  { id: 'right', title: 'Right rail', tip: 'Hold {aim} and {swipe} right. Keep it level. Release on green to drive down the right wall.', shot: 'drive', lane: 1 },
-  { id: 'drop', title: 'Drop shot', tip: 'Hold {aim} and {swipe} down. Release on green to land short near the front wall. Use this when your opponent is deep.', shot: 'drop', lane: 0 },
-  { id: 'lob', title: 'Lob', tip: 'Hold {aim} and {swipe} up. Release on green to send the ball high and deep, buying time to recover.', shot: 'lob', lane: 0 },
-  { id: 'corner', title: 'Left corner drop', tip: 'Hold {aim} and {swipe} diagonally down-left. Release on green. Down-right targets the other corner.', shot: 'drop', lane: -1 },
-  { id: 'deep', title: 'Right corner lob', tip: 'Hold {aim} and {swipe} diagonally up-right. Release on green. Up-left sends it deep on the other side.', shot: 'lob', lane: 1 },
-  { id: 'smash', title: 'Overhead smash', tip: 'Hold {aim} and {swipe} down. Release on green while the ball is above your head. Below 1.9 m this becomes a drop.', shot: 'smash' },
+  { id: 'straight', title: 'Straight volley', padTip: 'Hold {aim} for a feed. Leave the right stick centred. Release {aim} on green to volley straight. Pull {aim} again for each shot.', tip: 'Hold {aim} for a feed. Keep the {pointer} still. Release when the ring turns green to hit before the bounce. That’s a volley.', shot: 'drive', lane: 0 },
+  { id: 'bounce', title: 'Move to the ball', padTip: 'Hold {aim} and step right with the left stick. Keep the right stick centred and release {aim} on green after one bounce.', tip: 'Hold {aim}. As the feed starts, take a step right using {stepRight}. Release on green after one bounce. A second bounce loses the point.', shot: 'drive', lane: 0 },
+  { id: 'left', title: 'Left rail', padTip: 'Hold {aim} and tilt the right stick left. Keep it tilted until the ring turns green, then let the stick spring back to swing.', tip: 'Hold {aim} and {swipe} left. The green arrow picks your lane. Release on green to send the ball down the left wall.', shot: 'drive', lane: -1 },
+  { id: 'right', title: 'Right rail', padTip: 'Hold {aim} and tilt the right stick right. Release the stick on green for a right rail. Releasing {aim} first cancels the shot.', tip: 'Hold {aim} and {swipe} right. Keep it level. Release on green to drive down the right wall.', shot: 'drive', lane: 1 },
+  { id: 'drop', title: 'Drop shot', padTip: 'Hold {aim} and tilt the right stick down. Release the stick on green to land short near the front wall.', tip: 'Hold {aim} and {swipe} down. Release on green to land short near the front wall. Use this when your opponent is deep.', shot: 'drop', lane: 0 },
+  { id: 'lob', title: 'Lob', padTip: 'Hold {aim} and tilt the right stick up. Release the stick on green to send the ball high and deep.', tip: 'Hold {aim} and {swipe} up. Release on green to send the ball high and deep, buying time to recover.', shot: 'lob', lane: 0 },
+  { id: 'corner', title: 'Left corner drop', padTip: 'Hold {aim} and tilt the right stick down-left. Release the stick on green. Down-right targets the other corner.', tip: 'Hold {aim} and {swipe} diagonally down-left. Release on green. Down-right targets the other corner.', shot: 'drop', lane: -1 },
+  { id: 'deep', title: 'Right corner lob', padTip: 'Hold {aim} and tilt the right stick up-right. Release the stick on green for a deep right lob.', tip: 'Hold {aim} and {swipe} diagonally up-right. Release on green. Up-left sends it deep on the other side.', shot: 'lob', lane: 1 },
+  { id: 'smash', title: 'Overhead smash', padTip: 'Hold {aim} and tilt the right stick down. Release the stick on green while the ball is above your head. Below 1.9 m this becomes a drop.', tip: 'Hold {aim} and {swipe} down. Release on green while the ball is above your head. Below 1.9 m this becomes a drop.', shot: 'smash' },
+  { id: 'bank', title: 'Standard boast', padTip: 'Hold {aim}, tap {boast} for orange arrows, then tilt the right stick left. Release the stick on green to hit the left wall first.', tip: 'Hold right click to ready a boast. Swipe left and release right click on green to hit the left wall first. No swipe picks the nearer wall.', shot: 'boast', lane: -1, boast: 'standard' },
+  { id: 'defend', title: 'Defensive boast', padTip: 'Hold {aim}, tap {boast} and tilt the right stick up. Release the stick on green for a high boast off the nearer wall.', tip: 'Hold right click and swipe up. Release right click on green for a high boast off the nearer wall. Use the extra time to recover.', shot: 'boast', lane: 0, boast: 'defensive' },
+  { id: 'attack', title: 'Attacking boast', padTip: 'Hold {aim}, tap {boast} and tilt the right stick down-right. Release the stick on green for a low boast off the right wall.', tip: 'Hold right click and swipe down-right. Release right click on green to bank low off the right wall. Time it carefully to clear the tin.', shot: 'boast', lane: 1, boast: 'attacking' },
   { id: 'lunge', title: 'Reach a wide ball', tip: 'Tap {action} to lunge. Let go to hit automatically. Lunges cost stamina and avoid the shuffle penalty. Your accuracy still matters.' },
-  { id: 'precision', title: 'Precision drive', tip: 'Hold {aim} and move the {pointer} to steer the target. Aim above the low red tin and below the top line. Release on green.', shot: 'drive' },
-  { id: 'soft', title: 'Precision drop', tip: 'Hold {aim} and aim a little above the lowest red line. Hold {drop} as you release on green for a soft return.', shot: 'drop' },
-  { id: 'lift', title: 'Precision lob', tip: 'Hold {aim} and aim high on the front wall, below the top line. Hold {lob} as you release on green.', shot: 'lob' },
-  { id: 'boast', title: 'Side-wall boast', tip: 'Hold {aim}. Move the {pointer} right until the dot reaches the right wall near the front corner. Release on green to bank it onto the front wall.', shot: 'boast' },
-  { id: 'serve', title: 'Precision serve', tip: 'Keep a foot in the blue box. Hold {aim} and release at centre. Clear the service line and land in the opposite back quarter.', serve: true, shot: 'drive' },
-  { id: 'short', title: 'Short serve', tip: 'Hold {aim}. Keep the target centred and hold {drop} as you release for a shorter serve.', serve: true, shot: 'drop' },
-  { id: 'high', title: 'Lob serve', tip: 'Hold {aim} and keep the target centred. Hold {lob} as you release to serve underarm.', serve: true, shot: 'lob' },
+  { id: 'precision', title: 'Precision drive', padTip: 'Hold {aim}. Tilt the right stick to steer above the tin. Ease the stick back to slow the target. Release the stick on green to hit.', tip: 'Hold {aim} and move the {pointer} to steer the target. Aim above the low red tin and below the top line. Release on green.', shot: 'drive' },
+  { id: 'soft', title: 'Precision drop', padTip: 'Hold {aim}, tap {drop} and steer the right stick just above the tin. Release the stick on green for a soft return.', tip: 'Hold {aim} and aim a little above the lowest red line. Hold {drop} as you release on green for a soft return.', shot: 'drop' },
+  { id: 'lift', title: 'Precision lob', padTip: 'Hold {aim}, tap {lob} and tilt the right stick up to aim below the top line. Release the stick on green.', tip: 'Hold {aim} and aim high on the front wall, below the top line. Hold {lob} as you release on green.', shot: 'lob' },
+  { id: 'boast', title: 'Precision boast', padTip: 'Hold {aim}. Tilt the right stick right until the dot reaches the side wall near the front corner. Release the stick on green.', tip: 'Hold {aim}. Move the {pointer} right until the dot reaches the right wall near the front corner. Release on green to bank it onto the front wall.', shot: 'boast' },
+  { id: 'serve', title: 'Precision serve', padTip: 'Keep a foot in the blue box. Hold {aim} and release it without tilting for a centred serve. To aim, tilt and release the right stick.', tip: 'Keep a foot in the blue box. Hold {aim} and release at centre. Clear the service line and land in the opposite back quarter.', serve: true, shot: 'drive' },
+  { id: 'short', title: 'Short serve', padTip: 'Hold {aim}, tap {drop} and release {aim} without moving the right stick for a short serve.', tip: 'Hold {aim}. Keep the target centred and hold {drop} as you release for a shorter serve.', serve: true, shot: 'drop' },
+  { id: 'high', title: 'Lob serve', padTip: 'Hold {aim}, tap {lob} and release {aim} without moving the right stick to serve underarm.', tip: 'Hold {aim} and keep the target centred. Hold {lob} as you release to serve underarm.', serve: true, shot: 'lob' },
   { id: 'power', title: 'Power serve', tip: 'Hold {aim}. Tap {action} as the marker crosses green, then release {aim}. Keep the target centred.', serve: true, shot: 'drive' },
   { id: 'settings', title: 'Match settings', tip: 'Press {pause} and choose Settings to change these before you face Easy.' },
   { id: 'match', title: 'Earn three points', tip: 'Win three rallies against Easy. A lost rally won’t reset your progress.' },
@@ -151,7 +156,7 @@ export class Tutorial {
         if (this.lesson.serve) this.correct = h.swing === this.lesson.shot && (id !== 'power' || h.power);
         else if (id === 'lunge') this.correct = this.lunged;
         else if (id === 'boast') this.correct = true;
-        else this.correct = e.shot === this.lesson.shot && (!this.swipe ||
+        else this.correct = p.swingBoast === this.lesson.boast && e.shot === this.lesson.shot && (!this.swipe ||
           (p.swingSwipe !== undefined && (this.lesson.lane === undefined || p.swingSwipe === this.lesson.lane)));
       }
       if (e.type === 'bounce' && this.hit && !s.flags.reachedFront && (e.surface === 'left' || e.surface === 'right')) this.sideWall = true;
@@ -162,7 +167,8 @@ export class Tutorial {
     if (!this.feedback && this.hit && s.flags.reachedFront && s.flags.bounces === 1) {
       if (id === 'straight' && this.bounced) this.result(false, 'Volley before the first bounce. Release as soon as the ring turns green.');
       else if (id === 'bounce' && !this.bounced) this.result(false, 'Wait for the first bounce before you hit.');
-      else if (id === 'boast' && !this.sideWall) this.result(false, 'Aim farther across. Hit the side wall first.');
+      else if (this.lesson.boast && !this.correct) this.result(false, 'Look for orange arrows and check your swipe direction.');
+      else if (this.lesson.shot === 'boast' && !this.sideWall) this.result(false, 'Aim farther across. Hit the side wall first.');
       else if (id === 'precision' && this.sideWall) this.result(false, 'Aim at the front wall first.');
       else if (!this.correct) this.result(false, id === 'power' ? 'Stop the marker inside green before releasing.' :
         id === 'smash' ? 'Swipe down and hit before the ball drops.' : 'Try again. Check the direction and controls above.');

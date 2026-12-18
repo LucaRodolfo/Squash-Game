@@ -2,9 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { COURT, DT } from '../src/sim/constants';
 import { newFlags, trace } from '../src/sim/rules';
 import { SERVE_AIM_Y, serveContact, serveIsGood, serveVelocity } from '../src/sim/shots';
-import { readSwipe, swipeError, swipeShot } from '../src/sim/swipe';
+import { swipeBoast, readSwipe, swipeError, swipeShot } from '../src/sim/swipe';
 
 describe('swipe aiming', () => {
+  it('banks once off the selected or nearest wall with distinct legal heights', () => {
+    for (const x of [-2, 1]) for (const z of [1.5, 5, 9]) for (const lane of [-1, 0, 1] as const) {
+      const p = { x, y: 1, z };
+      let last = COURT.TIN;
+      for (const style of ['attacking', 'standard', 'defensive'] as const) {
+        const v = swipeBoast(style, lane, p, 0.5, 29);
+        expect(Math.sign(v.x)).toBe(lane || Math.sign(x));
+        const tr = trace({ p, v, heat: 0.5, resting: false }, newFlags(), 4, null, DT, 'bounce');
+        expect(tr.wallsBeforeFront).toBe(1);
+        expect(tr.firstBounce).toBeTruthy();
+        expect(tr.frontPoint!.y).toBeGreaterThan(last);
+        last = tr.frontPoint!.y;
+      }
+    }
+  });
+
   it('ignores jitter and recognises all nine selections', () => {
     for (const lane of [-1, 0, 1]) for (const y of [-1, 0, 1]) {
       expect(readSwipe(60 * lane + 3, 60 * y - 4)).toEqual({ lane, shot: y < 0 ? 'lob' : y > 0 ? 'drop' : 'drive' });
