@@ -1,7 +1,10 @@
+import { Court, COURTS, defaultCourt, isCourt, resolveCourt } from './courts';
 import { BOAST_BUTTON, PAD_NAMES, PadKind } from './gamepad';
 import { version } from '../package.json';
 import { DIFFICULTY, Difficulty } from './sim/ai';
+import { LUNGE_COST, PERFECT_CONTACT } from './sim/constants';
 import { Sim } from './sim/sim';
+import { gameWon } from './sim/rules';
 import type { Swipe } from './sim/swipe';
 import { lessons, Tutorial } from './sim/tutorial';
 
@@ -31,10 +34,23 @@ export const ENDURANCE_FULL = 1.4;
 export interface Settings {
   aimMode: 'swipe' | 'precision';
   female: boolean;
+  characterChosen: boolean;
   volume: number;
+  musicVolume: number;
   voice: boolean;
   landing: boolean;
   prediction: boolean;
+  comicLabels: boolean;
+  shotInfo: boolean;
+  indicatorOpacity: number;
+  graphics: 'performance' | 'balanced' | 'cinematic' | 'ultra';
+  adaptiveCinema: boolean;
+  supersample: boolean;
+  performanceStats: boolean;
+  courtIntro: boolean;
+  replay: boolean;
+  celebrations: boolean;
+  dynamicCamera: boolean;
   shake: boolean;
   /** Controller vibration when the racket meets the ball. */
   rumble: boolean;
@@ -46,17 +62,22 @@ export interface Settings {
   /** Mouse sensitivity multiplier for aiming. */
   sensitivity: number;
   difficulty: Difficulty;
+  court: Court;
   bestOf: 3 | 5;
   stats: Stats2;
   /** Name shown to the other player online. */
   name: string;
 }
 
+const motionByDefault = typeof window === 'undefined' || !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 export const defaultSettings: Settings = {
   aimMode: 'swipe',
-  female: false,
-  volume: 0.8, voice: true, landing: true, prediction: true, shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
-  difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 }, name: '',
+  female: false, characterChosen: false,
+  volume: 0.8, musicVolume: 0.3, voice: true, landing: true, prediction: true, graphics: 'balanced', adaptiveCinema: false, supersample: false, performanceStats: false, comicLabels: true, shotInfo: true, indicatorOpacity: 100,
+  courtIntro: motionByDefault, replay: false, celebrations: motionByDefault, dynamicCamera: motionByDefault,
+  shake: true, rumble: true, autoMove: false, fullscreen: true, pace: 0.85, sensitivity: 1,
+  court: defaultCourt, difficulty: 'medium', bestOf: 5, stats: { power: 0.5, legs: 0.5 }, name: '',
 };
 
 const KEY = 'squash-settings-v3';
@@ -78,7 +99,7 @@ const howtoPad = (kind: PadKind): string => {
     <span><kbd>Left stick</kbd></span><span>Sprint (push gently to run slower)</span>
     <span>hold <kbd>${n.lt}</kbd></span><span>Shuffle</span>
     <span>release <kbd>${n.lt}</kbd></span><span>While shuffling, release the trigger and quickly turn the stick to boost out of the turn.</span>
-    <span><kbd>${n.a}</kbd></span><span>Lunge, let go to hit. On a serve: stop the timing bar</span>
+    <span><kbd>${n.a}</kbd></span><span>Lunge when the outer dashes turn cyan. Let go to hit. On serve, stop the timing bar.</span>
     <span>hold <kbd>${n.rt}</kbd></span><span>Ready your racket. Tilt the right stick and let it spring back to swing. Release <kbd>${n.rt}</kbd> before tilting for a straight drive or centred serve. Release it while tilted to cancel.</span>
     <span>Right stick</span><span>Pick one of eight swipe directions. In precision mode and on serves, steer the target and release the stick to hit. Pull the trigger again for each shot.</span>
     <span>tap <kbd>${n[BOAST_BUTTON[kind]]}</kbd></span><span>While ready in swipe mode, select a boast. Tap again to cancel.</span>
@@ -93,10 +114,18 @@ const howtoPad = (kind: PadKind): string => {
   <small class="note">${other}</small>`;
 };
 
+// Keep explicit picks across roles. A new guest starts in the second slot's kit.
+export function selectedFemale(settings: Settings, guest: boolean): boolean {
+  return guest && !settings.characterChosen ? true : settings.female;
+}
+
 export function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { ...defaultSettings, ...saved, stats: { ...defaultSettings.stats, ...(saved.stats ?? {}) } };
+    return { ...defaultSettings, ...saved,
+      graphics: ['performance','balanced','cinematic','ultra'].includes(saved.graphics) ? saved.graphics : 'balanced',
+      characterChosen: saved.characterChosen ?? typeof saved.female === 'boolean',
+      court: resolveCourt(saved.court), stats: { ...defaultSettings.stats, ...(saved.stats ?? {}) } };
   } catch {
     return { ...defaultSettings, stats: { ...defaultSettings.stats } };
   }
@@ -116,6 +145,7 @@ export interface UIHandlers {
   /** Online: open a room, join one by code, start the match (host), leave. */
   createRoom(): void;
   joinRoom(code: string): void;
+  roomCourt(court: Court): void;
   roomPrediction(enabled: boolean): void;
   startOnline(): void;
   leaveRoom(): void;
@@ -123,6 +153,7 @@ export interface UIHandlers {
 
 /** What the room screen shows. */
 export interface RoomView {
+  court: Court;
   prediction: boolean;
   code: string;
   link: string;
@@ -137,6 +168,36 @@ type ScreenName = typeof SCREENS[number];
 
 // Newest first. Keep past version labels intact when adding a release.
 const devLog = [
+  {
+    title: 'Version 0.2.0 — Audio & Visuals Update', date: '19 Dec 2026',
+    changes: [
+      ['Courts and graphics', 'All three courts have a new look. Adjust graphics quality in Settings, from Performance to +Ultra.'],
+      ['Racket', 'The new racket has a stylized 14×18 stringbed fitted to its frame.'],
+      ['Court sounds', 'New synthesized effects give hard hits a gunshot-like crack and soft shots a muted tap. Listen for wall impacts and more frequent shoe squeaks.'],
+      ['Music', 'House tracks play on shuffle. Set the volume with the music slider. The music quiets automatically during play and replays.'],
+      ['Player indicators', 'Smaller nameplates leave more of the court visible. Segmented stamina bars use clearer colours and highlight boosts.'],
+      ['Stamina', 'A lunge costs one full segment. A Perfect rally shot without a lunge restores a quarter segment.'],
+      ['Scoreboard', 'Score changes animate, a Serve badge marks the server and game point gets a distinct highlight.'],
+      ['Match point', 'A large pulsing gold banner replaces the scoreboard at match point.'],
+      ['Shot info', 'Turn on shot information to see the type and speed of each shot.'],
+      ['Contact quality', 'Larger comic pop-outs rate your contact as Perfect, Great, Good, Fair or Mishit.'],
+      ['Testing', 'We checked the update across all three courts, in local matches and online multiplayer.'],
+    ],
+  },
+  {
+    title: 'Version 0.1.5', date: '19 Dec 2026',
+    changes: [
+      ['Graphics', 'Switch between Performance, Balanced, Cinematic and +Ultra during a match. Try desktop reflections, bloom and supersampling.'],
+      ['Performance', 'Courts load on demand. Turn on live frame and resolution stats in Settings.'],
+    ],
+  },
+  {
+    title: 'Version 0.1.4', date: '19 Dec 2026',
+    changes: [
+      ['New arenas', 'Choose Pro Glass, Club Court, Rooftop Night or Open Meadow for solo and online matches.'],
+      ['Outdoor visibility', 'Follow a brighter ball and stronger trail through the glass on both outdoor courts.'],
+    ],
+  },
   {
     title: 'Version 0.1.3', date: '18 Dec 2026',
     changes: [
@@ -185,9 +246,19 @@ const devLog = [
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+const nowPlaying = `<div class="now-playing hidden" role="status">
+  <i aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></i>
+  <div><small>Now playing</small><strong></strong></div>
+</div>`;
+
 const aimingChoice = `<label class="setting">Rally aiming
   <select class="aim-mode"><option value="swipe">Swipe aiming</option><option value="precision">Precision aiming</option></select>
 </label>`;
+const courtChoice = (id: string) => `<h3>Match court</h3>
+  <div class="courts" id="${id}" role="group" aria-label="Match court">
+    ${Object.entries(COURTS).map(([id, name]) => `<button class="card" data-court="${id}"><b>${name}</b></button>`).join('')}
+  </div>`;
+
 const characterChoice = `<div class="row character" role="group" aria-label="Player gender">
   <button class="card" data-character="male">Male</button>
   <button class="card" data-character="female">Female</button>
@@ -219,8 +290,14 @@ export class UI {
 
   constructor(private root: HTMLElement, public settings: Settings, private h: UIHandlers) {
     root.innerHTML = `
+<section id="court-intro" class="hidden">
+  <div class="venue-title"><small id="venue-format"></small><strong id="venue-name"></strong></div>
+  <div id="intro-action"></div>
+  <i id="intro-line"></i>
+</section>
 <div id="toast"></div>
 <div id="hud" class="hidden">
+  <div id="replay"><strong>Replay</strong><span id="replay-skip"></span><i></i></div>
   <section id="coach" class="hidden">
     <div><span id="coach-step"></span><strong id="coach-title"></strong></div>
     <p id="coach-tip"></p>
@@ -238,18 +315,31 @@ export class UI {
     <span id="en${i}"></span><div class="track" id="et${i}"><i id="e${i}"></i></div>
   </div>`).join('')}
   <svg id="swipe-ring" class="hidden" viewBox="0 0 100 100" aria-hidden="true">
-    <text x="50" y="118" text-anchor="middle">BOAST</text>
-    <circle cx="50" cy="50" r="26" fill="none" stroke-width="3"/>
+    <circle cx="50" cy="50" r="25"/>
     ${['up', 'up-right', 'right', 'down-right', 'down', 'down-left', 'left', 'up-left'].map((dir, i) =>
-      `<path data-direction="${dir}" transform="rotate(${45 * i} 50 50)" d="M39 21 50 2 61 21 50 17Z"/>`
+      `<g transform="rotate(${45 * i} 50 50)"><path data-direction="${dir}" d="M40 18 50 6 60 18 50 14Z"/></g>`
     ).join('')}
   </svg>
-  <div id="board">
-    <div class="p p0"><span class="dot"></span><span class="name" id="n0"></span><span class="games" id="g0"></span><span class="pts" id="s0">0</span></div>
-    <div class="p p1"><span class="dot"></span><span class="name" id="n1"></span><span class="games" id="g1"></span><span class="pts" id="s1">0</span></div>
-    <div class="meta" id="meta"></div>
+  <div id="shot-pop" aria-hidden="true">
+    <svg viewBox="0 0 120 60" preserveAspectRatio="none"><polygon/><polygon/></svg>
+    <span></span>
   </div>
-  <div id="speed" class="hidden"><span>Last shot</span><b id="kmh">0</b> km/h</div>
+  <div id="board">
+    <div id="match-point" role="status">Match Point</div>
+    ${[0, 1].map(i => `<div class="p p${i}">
+      <span class="serve-badge" aria-label="Serving">Serve</span>
+      <span class="name" id="n${i}"></span><span class="games" id="g${i}"></span>
+      <span class="pts" id="s${i}">0</span>
+    </div>`).join('')}
+    <div class="score-info">
+      <span id="stakes"></span><span id="meta"></span><span id="history"></span>
+      <div id="heat" role="meter" aria-label="Ball heat" aria-valuemin="0" aria-valuemax="100">
+        <svg viewBox="0 0 16 20" aria-hidden="true"><path fill="currentColor" d="M8 0c1 6-6 7-4 12-2-1-2-3-2-3C-2 17 6 21 8 19c-4-3 1-5 1-9 4 4 4 7 1 9 8-2 7-10 3-14 0 2-1 3-1 3S13 4 8 0Z"/></svg>
+        <span>Ball heat</span><i><b></b></i><strong id="heat-value"></strong>
+      </div>
+    </div>
+  </div>
+  <div id="speed" class="hidden"><span id="shot-name"></span><b id="kmh">0</b> km/h</div>
   <div id="banner" style="opacity:0"></div>
   <div class="prompts">
     <div id="qte" class="hidden"><span id="qte-label"></span><div class="qbar"><i id="qte-zone"></i><b id="qte-mark"></b></div></div>
@@ -257,6 +347,8 @@ export class UI {
     <div id="legend">${LEGEND_KEYS}</div>
   </div>
 </div>
+
+<div id="point-fade" aria-hidden="true"></div>
 
 <div class="screen" id="scr-title">
   <h1 aria-label="11-0 Bageled">
@@ -270,7 +362,7 @@ export class UI {
     <span class="wordmark">Bageled</span>
   </h1>
   <div class="title-start">
-    <small id="version">Version: ${version}</small>
+    <small id="version">Version: ${version} — Audio &amp; Visuals Update</small>
     <button class="primary" data-go="menu">Press any key to start</button>
   </div>
 </div>
@@ -292,7 +384,7 @@ export class UI {
     <button data-act="feedback">${icon('feedback')}Feedback</button>
     <button data-act="quit">${icon('quit')}Quit</button>
   </div>
-</div></div>
+</div>${nowPlaying}</div>
 
 <div class="screen hidden" id="scr-devlog"><div class="panel">
   <header><h2>Dev Log</h2><button class="primary" data-go="menu">Back</button></header>
@@ -319,6 +411,7 @@ export class UI {
         <div class="ends"><small id="sv-e"></small><small id="sv-v"></small></div>
       </div>
       <small class="note">Harder hits cost accuracy. Faster legs reduce endurance. Even with full accuracy, timing matters when swiping.</small>
+      ${courtChoice('local-courts')}
     </div>
     <div>
       <h3>Opponent</h3>
@@ -340,11 +433,11 @@ export class UI {
   <div class="cols"><div>
   <h3>Moving</h3>
   <div class="grid">
-    <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>Sprint. Sprinting drains your endurance bar, which is only refilled at the start of a game</span>
+    <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>Sprint. Running drains stamina. Each full segment pays for one lunge.</span>
     <span>hold <kbd>Shift</kbd></span><span>Shuffle to face the front wall, save stamina and line up a rail. Hold through contact for better accuracy. Lunge shots avoid the extra penalty.</span>
     <span>release <kbd>Shift</kbd></span><span>Shuffle in one direction, then release Shift and quickly change direction for a speed boost.</span>
-    <span><kbd>Space</kbd></span><span>Lunge: if the ball is coming inside the faint outer ring, dash into the perfect hitting position. Let go of Space and you hit a rail, more accurately than usual, with no click needed. Press the left button during the lunge if you would rather aim the shot yourself</span>
-    <span>Stand on the T</span><span>The only place endurance comes back, and only during a rally. A tired player runs slower</span>
+    <span><kbd>Space</kbd></span><span>Lunge when the outer dashes light up cyan. Short, dim dashes mean no lunge is available. Let go of Space and you hit a rail, more accurately than usual, with no click needed. Press the left button during the lunge if you would rather aim the shot yourself</span>
+    <span>Stand on the T</span><span>Recover stamina here during a rally. Perfect shots without a lunge also restore a quarter segment.</span>
   </div>
   <h3>Swipe aiming</h3>
   <p>Hold <kbd>Left click</kbd> to ready the racket. Swipe left or right for a rail, up for a lob or down for a drop. If you make contact overhead, a down swipe becomes a <b>powered smash</b>. Swipe diagonally to pick a side or straight down to stay in your lane.</p>
@@ -397,16 +490,36 @@ export class UI {
 
 <div class="screen hidden" id="scr-settings"><div class="panel">
   <h2>Settings</h2>
+  <label class="setting"><span>Graphics preset<br><small id="graphics-note"></small></span>
+    <select id="set-graphics"><option value="performance">Performance</option><option value="balanced">Balanced</option><option value="cinematic">Cinematic</option><option value="ultra">+Ultra · Desktop</option></select>
+  </label>
+  <label class="setting" id="adaptive-row">Adaptive resolution<input type="checkbox" id="set-adaptive"></label>
+  <label class="setting" id="scale-row">Render Scale<select id="set-scale"><option value="1">1.0× Native</option><option value="1.25">1.25×</option></select></label>
+  <label class="setting">Show Performance Stats<input type="checkbox" id="set-stats"></label>
   ${aimingChoice}
   <div class="setting"><span>Fullscreen</span><input type="checkbox" id="set-fullscreen"></div>
   <div class="setting"><span>Game speed<br><small style="opacity:.6">Slower gives you more time to aim and move</small></span>
     <select id="set-pace"><option value="1">100% (real time)</option><option value="0.85">85%</option><option value="0.7">70%</option><option value="0.55">55%</option></select></div>
   <div class="setting"><span>Aim sensitivity</span><input type="range" id="set-sens" min="0.3" max="2.5" step="0.1"></div>
-  <div class="setting"><span>Volume</span><input type="range" id="set-volume" min="0" max="1" step="0.05"></div>
+  <div class="setting"><label for="set-volume">Game volume</label><input type="range" id="set-volume" min="0" max="1" step="0.05"></div>
+  <div class="setting">
+    <label for="set-music">Music volume <output id="music-percent" for="set-music"></output><br><small id="music-track"></small></label>
+    <input type="range" id="set-music" min="0" max="1" step="0.05">
+  </div>
   <div class="setting"><span>Spoken marker calls</span><input type="checkbox" id="set-voice"></div>
   <label class="setting"><span>Ball prediction line<br><small id="prediction-note">Preview serves and rallies. The tracer stays on.</small></span><input type="checkbox" id="set-prediction"></label>
   <div class="setting"><span>Show where the ball will bounce</span><input type="checkbox" id="set-landing"></div>
-  <div class="setting"><span>Camera shake on hard shots</span><input type="checkbox" id="set-shake"></div>
+  <div class="setting">
+    <label for="set-indicator-opacity">Floor indicator opacity <output id="indicator-percent" for="set-indicator-opacity"></output></label>
+    <input type="range" id="set-indicator-opacity" min="0" max="100" step="5">
+  </div>
+  <label class="setting"><span>Shot information<br><small>Your shot type and speed in the corner</small></span><input type="checkbox" id="set-shot-info"></label>
+  <label class="setting"><span>Comic shot labels<br><small>Contact quality beside the racket</small></span><input type="checkbox" id="set-comic-labels"></label>
+  <label class="setting"><span>Cinematic court introductions</span><input type="checkbox" id="set-court-intro"></label>
+  <label class="setting"><span>Slow-motion replay<br><small>Replay the final shot. Online, this replaces the winner close-up on your screen.</small></span><input type="checkbox" id="set-replay"></label>
+  <label class="setting"><span>Point winner close-ups<br><small>Celebrate aces, first-return winners, long rallies and game or match wins.</small></span><input type="checkbox" id="set-celebrations"></label>
+  <label class="setting"><span>Dynamic camera<br><small>Follow rallies and zoom in near the front wall. Turn off for a fixed view.</small></span><input type="checkbox" id="set-dynamic-camera"></label>
+  <label class="setting"><span>Camera shake on hard shots</span><input type="checkbox" id="set-shake"></label>
   <div class="setting"><span>Controller vibration</span><input type="checkbox" id="set-rumble"></div>
   <div class="setting"><span>Auto-positioning<br><small style="opacity:.6">Your player runs to the ball by itself. Movement keys override.</small></span><input type="checkbox" id="set-automove"></div>
   <div class="row end"><button class="primary" data-act="settings-back">Back</button></div>
@@ -444,6 +557,7 @@ export class UI {
       </div>
     </div>
     <div>
+      ${courtChoice('room-courts')}
       <h3>Shared rules</h3>
       <label class="setting"><span>Ball prediction line<br><small id="room-prediction-note"></small></span><input type="checkbox" id="room-prediction"></label>
       <div id="room-hostonly">
@@ -467,6 +581,7 @@ export class UI {
 
 <div class="screen hidden" id="scr-pause"><div class="panel">
   <h2 id="pause-title">Paused</h2>
+  ${nowPlaying}
   <p class="sub hidden" id="pause-note">The match keeps running while this is open.</p>
   <div class="menu">
     <button class="primary" data-act="resume">Resume</button>
@@ -514,8 +629,18 @@ export class UI {
         if (go === 'settings') this.settingsReturn = 'menu';
         this.show(go);
       }
+      if (isCourt(t.dataset.court)) {
+        this.settings.court = t.dataset.court;
+        this.save();
+        this.syncSetup();
+        if (t.closest('#room-courts')) {
+          this.selectCourt('room-courts', this.settings.court);
+          this.h.roomCourt(this.settings.court);
+        }
+      }
       if (t.dataset.character) {
         this.settings.female = t.dataset.character === 'female';
+        this.settings.characterChosen = true;
         this.save();
         this.syncSetup();
       }
@@ -558,11 +683,11 @@ export class UI {
 
     const roomPrediction = el<HTMLInputElement>('room-prediction');
     roomPrediction.addEventListener('change', () => this.h.roomPrediction(roomPrediction.checked));
-    const bind = (id: string, key: 'voice' | 'landing' | 'prediction' | 'shake' | 'rumble' | 'autoMove' | 'fullscreen'): void => {
+    const bind = (id: string, key: 'performanceStats' | 'adaptiveCinema' | 'voice' | 'landing' | 'prediction' | 'shotInfo' | 'comicLabels' | 'courtIntro' | 'replay' | 'celebrations' | 'dynamicCamera' | 'shake' | 'rumble' | 'autoMove' | 'fullscreen'): void => {
       const c = el<HTMLInputElement>(id);
       c.addEventListener('change', () => { this.settings[key] = c.checked; this.save(); });
     };
-    const num = (id: string, key: 'volume' | 'sensitivity' | 'pace'): void => {
+    const num = (id: string, key: 'volume' | 'musicVolume' | 'sensitivity' | 'pace' | 'indicatorOpacity'): void => {
       const c = el<HTMLInputElement>(id);
       c.addEventListener('input', () => { this.settings[key] = Number(c.value); this.save(); });
       c.addEventListener('change', () => { this.settings[key] = Number(c.value); this.save(); });
@@ -570,13 +695,32 @@ export class UI {
     bind('set-voice', 'voice');
     bind('set-prediction', 'prediction');
     bind('set-landing', 'landing');
+    bind('set-shot-info', 'shotInfo');
+    bind('set-comic-labels', 'comicLabels');
+    bind('set-court-intro', 'courtIntro');
+    bind('set-replay', 'replay');
+    bind('set-celebrations', 'celebrations');
+    bind('set-dynamic-camera', 'dynamicCamera');
     bind('set-shake', 'shake');
     bind('set-rumble', 'rumble');
     bind('set-automove', 'autoMove');
     bind('set-fullscreen', 'fullscreen');
     num('set-volume', 'volume');
+    num('set-music', 'musicVolume');
     num('set-sens', 'sensitivity');
     num('set-pace', 'pace');
+    num('set-indicator-opacity', 'indicatorOpacity');
+    el('set-indicator-opacity').addEventListener('input', () => this.syncIndicatorOpacity());
+    bind('set-adaptive', 'adaptiveCinema');
+    bind('set-stats', 'performanceStats');
+    const graphics = el<HTMLSelectElement>('set-graphics');
+    graphics.onchange = () => {
+      this.settings.graphics = graphics.value as Settings['graphics'];
+      this.syncSettings();
+      this.save();
+    };
+    const scale = el<HTMLSelectElement>('set-scale');
+    scale.onchange = () => { this.settings.supersample = scale.value === '1.25'; this.save(); };
     this.root.querySelectorAll<HTMLSelectElement>('.aim-mode').forEach(select => {
       select.addEventListener('change', () => {
         this.settings.aimMode = select.value === 'precision' ? 'precision' : 'swipe';
@@ -589,12 +733,35 @@ export class UI {
     this.initStats();
   }
 
+  track(title: string): void {
+    document.querySelectorAll<HTMLElement>('.now-playing').forEach(panel => {
+      panel.classList.toggle('hidden', !title);
+      panel.querySelector('strong')!.textContent = title;
+    });
+    el('music-track').textContent = title;
+  }
+
   private save(): void {
+    this.syncMusic();
     try { localStorage.setItem(KEY, JSON.stringify(this.settings)); } catch { /* ignore */ }
+    if (!this.settings.shotInfo) el('speed').classList.add('hidden');
+    if (!this.settings.comicLabels) this.popAnimation?.cancel();
     this.h.settingsChanged();
   }
 
+  private syncMusic(): void {
+    el<HTMLInputElement>('set-music').value = String(this.settings.musicVolume);
+    el('music-percent').textContent = Math.round(this.settings.musicVolume * 100) + '%';
+  }
+
+  private syncIndicatorOpacity(): void {
+    const slider = el<HTMLInputElement>('set-indicator-opacity');
+    slider.value = String(this.settings.indicatorOpacity);
+    el('indicator-percent').textContent = slider.value + '%';
+  }
+
   syncSettings(): void {
+    this.syncIndicatorOpacity();
     const s = this.settings;
     this.root.querySelectorAll<HTMLSelectElement>('.aim-mode').forEach(select => { select.value = s.aimMode; });
     this.updateLegend(this.pad, this.padKind);
@@ -602,18 +769,47 @@ export class UI {
     el<HTMLInputElement>('set-landing').checked = s.landing;
     const prediction = el<HTMLInputElement>('set-prediction');
     if (!prediction.disabled) prediction.checked = s.prediction;
+    el<HTMLSelectElement>('set-graphics').value = s.graphics;
+    el('graphics-note').textContent = ({ performance: 'Adaptive · 0.65–1×', balanced: 'Adaptive · 0.75–1.5×', cinematic: 'Up to 2×', ultra: 'Desktop · Dedicated GPU' })[s.graphics];
+    el('adaptive-row').classList.toggle('hidden', s.graphics !== 'cinematic');
+    el('scale-row').classList.toggle('hidden', s.graphics !== 'ultra');
+    el<HTMLInputElement>('set-adaptive').checked = s.adaptiveCinema;
+    el<HTMLInputElement>('set-stats').checked = s.performanceStats;
+    el<HTMLSelectElement>('set-scale').value = s.supersample ? '1.25' : '1';
+    el<HTMLInputElement>('set-shot-info').checked = s.shotInfo;
+    el<HTMLInputElement>('set-comic-labels').checked = s.comicLabels;
+    el<HTMLInputElement>('set-court-intro').checked = s.courtIntro;
+    el<HTMLInputElement>('set-replay').checked = s.replay;
+    el<HTMLInputElement>('set-celebrations').checked = s.celebrations;
+    el<HTMLInputElement>('set-dynamic-camera').checked = s.dynamicCamera;
     el<HTMLInputElement>('set-shake').checked = s.shake;
     el<HTMLInputElement>('set-rumble').checked = s.rumble;
     el<HTMLInputElement>('set-automove').checked = s.autoMove;
     el<HTMLInputElement>('set-fullscreen').checked = s.fullscreen;
+    this.syncMusic();
     el<HTMLInputElement>('set-volume').value = String(s.volume);
     el<HTMLInputElement>('set-sens').value = String(s.sensitivity);
     el<HTMLSelectElement>('set-pace').value = String(s.pace);
   }
 
+  private selectCourt(id: string, court: Court): void {
+    el(id).querySelectorAll('button').forEach(b => {
+      const active = b.dataset.court === court;
+      b.classList.toggle('sel', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  syncRoomCourt(court: Court): void {
+    this.selectCourt('room-courts', court);
+  }
+
+  private guestRoom = false;
+
   private syncSetup(): void {
+    this.selectCourt('local-courts', this.settings.court);
     this.root.querySelectorAll<HTMLElement>('[data-character]').forEach(b => {
-      const selected = (b.dataset.character === 'female') === this.settings.female;
+      const selected = (b.dataset.character === 'female') === selectedFemale(this.settings, this.guestRoom && !!b.closest('#scr-room'));
       b.classList.toggle('sel', selected);
       b.setAttribute('aria-pressed', String(selected));
     });
@@ -660,7 +856,10 @@ export class UI {
     for (const n of SCREENS) {
       el('scr-' + n).classList.toggle('hidden', n !== name);
     }
-    if (name === 'settings') this.syncSettings();
+    if (name === 'settings') {
+      this.syncSettings();
+      el('scr-settings').querySelector('.panel')!.scrollTop = 0;
+    }
     if (name === 'devlog') el('scr-devlog').querySelector('.panel')!.scrollTop = 0;
   }
 
@@ -753,6 +952,10 @@ export class UI {
   }
 
   room(v: RoomView): void {
+    this.guestRoom = !v.host;
+    this.syncSetup();
+    this.syncRoomCourt(v.court);
+    el('room-courts').querySelectorAll('button').forEach(b => b.disabled = !v.host);
     const prediction = el<HTMLInputElement>('room-prediction');
     prediction.disabled = !v.host;
     prediction.checked = v.prediction;
@@ -798,13 +1001,54 @@ export class UI {
     } catch { this.toast('Select the link and copy it by hand'); }
   }
 
+  startIntro(court: Court, bestOf: number): void {
+    this.hud(false);
+    el('court-intro').dataset.court = court;
+    el('venue-format').textContent = `Court 0${Object.keys(COURTS).indexOf(court) + 1}   /   Best of ${bestOf}`;
+    el('venue-name').textContent = COURTS[court];
+    el('court-intro').classList.remove('hidden');
+    this.introProgress(0);
+  }
+
+  introProgress(progress: number): void {
+    const waiting = progress >= 1;
+    const action = el('intro-action');
+    const prompt = waiting ? 'Waiting for opponent' : this.pad ? PAD_NAMES[this.padKind].a + '   Skip' : 'Space or click to skip';
+    if (action.textContent !== prompt) action.textContent = prompt;
+    el('court-intro').classList.toggle('waiting', waiting);
+    el('court-intro').style.opacity = waiting ? '1' : String(Math.min(1, (1 - progress) * 7));
+    el('intro-line').style.transform = `scaleX(${progress})`;
+  }
+
+  replay(progress: number | null): void {
+    el('hud').classList.toggle('replaying', progress !== null);
+    if (progress === null) return;
+    const prompt = this.pad ? PAD_NAMES[this.padKind].a + '   Skip' : 'Space or click to skip';
+    if (el('replay-skip').textContent !== prompt) el('replay-skip').textContent = prompt;
+    el('replay').style.setProperty('--progress', String(progress));
+  }
+
+  pointFade(opacity: number): void {
+    const overlay = el('point-fade');
+    if (overlay.style.opacity !== String(opacity)) overlay.style.opacity = String(opacity);
+  }
+
+  celebration(on: boolean): void {
+    el('hud').classList.toggle('celebrating', on);
+  }
+
   hud(on: boolean): void {
+    this.celebration(false);
+    el('court-intro').classList.add('hidden');
     el('hud').classList.toggle('hidden', !on);
-    if (on) el('speed').classList.add('hidden');
+    if (on) {
+      el('speed').classList.add('hidden');
+      this.clearCall();
+    }
   }
 
   playerTags(a: ScreenPoint, b: ScreenPoint, ball: ScreenPoint | null): void {
-    const width = this.root.classList.contains('online') ? 104 : 86;
+    const width = this.root.classList.contains('online') ? 98 : 76;
     let x0 = (1 + a.x) * innerWidth / 2, x1 = (1 + b.x) * innerWidth / 2;
     let y0 = (1 - a.y) * innerHeight / 2, y1 = (1 - b.y) * innerHeight / 2;
     // Stack the labels when players line up along the camera axis.
@@ -829,14 +1073,57 @@ export class UI {
     place(el('tag1'), x1, y1);
   }
 
-  swipeRing(swipe: Swipe | null, pos: ScreenPoint | null, boast: boolean, ready: boolean): void {
+  private popIndex = 0;
+  private popAnimation?: Animation;
+
+  shotPop(quality: number, contact: ScreenPoint, outgoing: ScreenPoint, minimal: boolean): void {
+    const name = quality >= PERFECT_CONTACT ? 'Perfect' : quality >= 0.85 ? 'Great' :
+      quality >= 0.7 ? 'Good' : quality >= 0.48 ? 'Fair' : 'Mishit';
+    const pop = el('shot-pop');
+    const shapes = [
+      '5,12 32,15 24,3 65,12 90,3 86,13 117,8 106,30 117,47 81,46 89,57 52,48 16,55 21,44 3,46 14,29',
+      '4,17 49,9 46,3 118,11 107,35 116,41 63,50 66,57 5,49 16,29',
+      '3,30 17,21 12,9 42,14 54,3 71,13 108,6 103,18 118,26 107,36 112,49 81,46 64,57 47,48 9,53 16,39',
+    ];
+    const palette = ['#ffde39', '#6ffaff', '#ff8ab5', '#b7ff69', '#ffac50'];
+    const i = this.popIndex++;
+    // Move away from the projected flight so the ball stays readable.
+    const side = contact.x >= outgoing.x ? 1 : -1;
+    const width = Math.min(148, innerWidth * 0.32, Math.max(102, innerHeight * 0.155));
+    const x = (1 + contact.x) * innerWidth / 2;
+    const y = Math.max(width, Math.min(innerHeight - 6, (1 - contact.y) * innerHeight / 2));
+    const dx = Math.max(width * 0.55 - x, Math.min(innerWidth - width * 0.55 - x, side * width * 0.85));
+    pop.style.left = x + 'px';
+    pop.style.top = y + 'px';
+    pop.style.width = width + 'px';
+    pop.style.color = palette[i % palette.length];
+    pop.querySelectorAll('polygon').forEach(p => p.setAttribute('points', shapes[i % shapes.length]));
+    pop.style.fontSize = width * (name === 'Perfect' ? 0.185 : 0.21) + 'px';
+    pop.querySelector('span')!.textContent = name.toUpperCase() + '!';
+    const pose = (travel: number, lift: number, scale: number) =>
+      `translate(-50%, -50%) translate(${dx * travel}px, ${-width * lift}px) rotate(${-6 - (i % 3) * 3}deg) scale(${scale})`;
+    this.popAnimation?.cancel();
+    this.popAnimation = pop.animate(minimal || this.reducedMotion.matches ? [
+      { transform: pose(1, 0.32, 0.85), opacity: 1 },
+      { transform: pose(1, 0.32, 0.85), opacity: 1, offset: 0.68 },
+      { transform: pose(1, 0.32, 0.85), opacity: 0 },
+    ] : [
+      { transform: pose(0.35, 0.08, 0.3), opacity: 0 },
+      { transform: pose(0.9, 0.32, 1.1), opacity: 1, offset: 0.16 },
+      { transform: pose(1, 0.4, 1), opacity: 1, offset: 0.32 },
+      { transform: pose(1.06, 0.48, 1), opacity: 1, offset: 0.7 },
+      { transform: pose(1.14, 0.62, 0.88), opacity: 0 },
+    ], { duration: 610 });
+  }
+
+  swipeRing(swipe: Swipe | null, pos: ScreenPoint | null, boast: boolean, ready: boolean, smash: boolean): void {
     const ring = el('swipe-ring');
     ring.classList.toggle('hidden', !swipe || !pos);
     if (!swipe || !pos) return;
     ring.style.transform = `translate3d(${(1 + pos.x) * 50}vw,${(1 - pos.y) * 50}vh,0) translate(-50%,-50%)`;
     ring.classList.toggle('ready', ready);
     ring.classList.toggle('boast', boast);
-
+    ring.classList.toggle('smash', smash);
     const vertical = swipe.shot === 'lob' ? 'up' : swipe.shot === 'drop' ? 'down' : '';
     const horizontal = swipe.lane < 0 ? 'left' : swipe.lane > 0 ? 'right' : '';
     const direction = [vertical, horizontal].filter(Boolean).join('-');
@@ -848,18 +1135,68 @@ export class UI {
     }
   }
 
-  updateBoard(sim: Sim): void {
+  updateBoard(sim: Sim, scored?: 0 | 1 | null): void {
+    const board = el('board');
+    const [a, b] = sim.score;
+    const closed = gameWon(a, b) || gameWon(b, a);
+    const leader = a > b ? 0 : 1;
+    const need = Math.ceil(sim.bestOf / 2);
+    const pressure = !closed && gameWon(sim.score[leader] + 1, sim.score[1 - leader])
+      ? (sim.games[leader] === need - 1 ? 'match' : 'game') : '';
+    board.dataset.pressure = pressure;
+    el('stakes').textContent = pressure ? pressure + ' point' : a === b && a >= 10 ? 'Win by 2' : '';
     for (const i of [0, 1] as const) {
       el('n' + i).textContent = sim.players[i].name;
       el('en' + i).textContent = this.root.classList.contains('online') ? sim.players[i].name : 'P' + (i + 1);
-      el('s' + i).textContent = String(sim.score[i]);
-      el('g' + i).textContent = `${sim.games[i]} ${sim.games[i] === 1 ? 'game' : 'games'}`;
-      this.root.querySelector('.p' + i)!.classList.toggle('serving', sim.server === i && sim.phase !== 'matchOver');
+      const points = el('s' + i);
+      const side = points.parentElement!;
+      side.classList.toggle('serving', !closed && sim.server === i);
+      side.classList.toggle('on-point', !!pressure && leader === i);
+      const games = el('g' + i);
+      games.setAttribute('aria-label', sim.games[i] + ' games won');
+      games.innerHTML = Array.from({ length: need }, (_, n) =>
+        n < sim.games[i] ? '<b class="won"></b>' : '<b></b>').join('');
+      const value = String(sim.score[i]);
+      if (points.textContent === value) continue;
+      points.textContent = value;
+      if (scored === i && !this.reducedMotion.matches) {
+        // Animate the scoring half only. Serve setup can follow in the same frame.
+        const x = i ? 5 : -5;
+        side.animate([
+          { transform: 'skew(-10deg)' },
+          { transform: `translate(${x}px,3px) skew(-10deg)`, offset: 0.23 },
+          { transform: 'translateY(-2px) skew(-10deg)', offset: 0.57 },
+          { transform: 'skew(-10deg)' },
+        ], { duration: 410, easing: 'ease-out' });
+        points.animate([
+          { transform: 'translateY(-6px) scale(.85)', filter: 'brightness(1.8)' },
+          { transform: 'translateY(2px) scale(1.14)', offset: 0.36 },
+          { transform: 'translateY(-1px) scale(.98)', offset: 0.72 },
+          { transform: 'none', filter: 'brightness(1)' },
+        ], { duration: 390, easing: 'ease-out' });
+      }
     }
     this.enduranceShown = ['', ''];
     const hist = sim.gameHistory.map((g) => `${g[0]}–${g[1]}`).join('  ');
     const box = sim.serveBox === 'R' ? 'right' : 'left';
-    el('meta').textContent = `Best of ${sim.bestOf} · ${box} box${hist ? ' · ' + hist : ''}`;
+    el('meta').textContent = closed ? `Best of ${sim.bestOf}` :
+      (el('stakes').textContent ? '' : `Best of ${sim.bestOf} · `) + box + ' box';
+    el('history').textContent = hist;
+    this.ballHeat(sim.ball.heat);
+  }
+
+  private heatShown = -1;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  ballHeat(heat: number): void {
+    const percent = Math.round(heat * 100);
+    if (percent === this.heatShown) return;
+    this.heatShown = percent;
+    const meter = el('heat');
+    meter.style.setProperty('--fill', percent + '%');
+    meter.style.setProperty('--heat', percent < 50 ? 'var(--cyan)' : percent < 75 ? '#ffbd43' : '#ff7153');
+    meter.setAttribute('aria-valuenow', String(percent));
+    el('heat-value').textContent = percent + '%';
   }
 
   endurance(sim: Sim): void {
@@ -867,13 +1204,19 @@ export class UI {
       const p = sim.players[i];
       // the track is drawn to scale, so a bigger bar really is longer
       // only touch the page when the picture would change: this runs every frame
-      const key = `${p.enduranceMax}|${Math.round((p.endurance / p.enduranceMax) * 500)}`;
+      const boost = p.cut > 0;
+      const remaining = (p.endurance + 1e-9) / LUNGE_COST;
+      const tier = remaining < 1 ? 'low' : remaining < 2 ? 'tiring' : '';
+      const key = `${p.enduranceMax}|${Math.round(p.endurance * 500)}|${boost}|${tier}`;
       if (this.enduranceShown[i] === key) continue;
       this.enduranceShown[i] = key;
-      el('et' + i).style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
+      el('tag' + i).classList.toggle('boosting', boost);
+      const track = el('et' + i);
+      track.style.setProperty('--segment', `${100 * LUNGE_COST / p.enduranceMax}%`);
+      track.style.width = `${(p.enduranceMax / ENDURANCE_FULL) * 100}%`;
       const bar = el('e' + i);
       bar.style.width = `${(p.endurance / p.enduranceMax) * 100}%`;
-      bar.className = p.endurance < 0.25 ? 'low' : '';
+      bar.className = tier;
     }
   }
 
@@ -894,10 +1237,37 @@ export class UI {
     }
   }
 
+  clearCall(): void {
+    el('banner').style.opacity = '0';
+    this.bannerTimer = 0;
+  }
+
   /** Show the Marker's call, with the referee's reasoning underneath. */
-  call(lines: string[], why = '', hold = 2.6): void {
+  call(lines: string[], why = '', hold = 2.6, point?: { winner: 0 | 1 | null; name: string }): void {
     const b = el('banner');
-    b.innerHTML = lines.map((l, i) => `<div class="${i === 0 ? (l.length > 16 ? 'l0 long' : 'l0') : 'l1'}">${l}</div>`).join('') + (why ? `<div class="why">${why}</div>` : '');
+    // Match point already occupies the scoreboard until the rally resolves.
+    const pressure = lines.includes('Game ball') ? 'Game point' : '';
+    const fault = lines[0] === 'Fault';
+    b.className = pressure ? 'pressure' : fault ? 'fault' : point?.winner != null ? 'winner' + point.winner : '';
+    b.replaceChildren();
+    const add = (text: string, style: string) => {
+      const line = document.createElement('div');
+      line.className = style;
+      line.textContent = text;
+      b.append(line);
+    };
+    if (point?.winner != null) {
+      const title = pressure || (fault ? 'Fault' : 'Point · ' + point.name);
+      add(title, title.length > 16 ? 'l0 long' : 'l0');
+      const calls = lines.filter(l => l !== 'Match ball' && l !== 'Game ball' && !(title === 'Fault' && l === 'Fault'));
+      if (pressure || fault) calls.unshift('Point · ' + point.name);
+      add(calls.join(' · '), 'l1');
+    } else {
+      lines.forEach((l, i) => add(l, i ? 'l1' : l.length > 16 ? 'l0 long' : 'l0'));
+    }
+    if (why) add(why, 'why');
+    if (!this.reducedMotion.matches) b.animate([{ opacity: 0, translate: '0 -8px' }, { opacity: 1, translate: '0 0' }],
+      { duration: 180, easing: 'ease-out' });
     b.style.opacity = '1';
     this.bannerTimer = hold;
   }
@@ -917,19 +1287,27 @@ export class UI {
     el('hint').innerHTML = html;
   }
 
-  speed(kmh: number): void {
+  private shotTimer = 0;
+
+  shotInfo(name: string, kmh: number): void {
+    this.shotTimer = 1.65;
+    el('shot-name').textContent = name;
     el('speed').classList.remove('hidden');
     el('kmh').textContent = String(Math.round(kmh));
   }
 
   tick(dt: number): void {
+    if (this.shotTimer > 0) {
+      this.shotTimer -= dt;
+      if (this.shotTimer <= 0) el('speed').classList.add('hidden');
+    }
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) el('toast').classList.remove('on');
     }
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) el('banner').style.opacity = '0';
+      if (this.bannerTimer <= 0) this.clearCall();
     }
   }
 

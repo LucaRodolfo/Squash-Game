@@ -55,6 +55,7 @@ await snap('22-setup');
 await page.click('[data-diff="easy"]');
 await page.click('[data-len="5"]');
 await page.click('text=Start match');
+if ((await state()).intro !== null) await page.keyboard.press('Space');
 await sleep(500);
 await page.evaluate(() => window.__squash.set('autoMove', true));
 // the endurance bar is on screen, drawn to the size the stats give it
@@ -98,7 +99,7 @@ while (Date.now() - t0 < 300000 && (plans.some((p) => !done[p.name]) || !letCall
   // nothing comes back between rallies
   if (s.phase === 'dead' || s.phase === 'preServe') { if (lastRallyEnd === null) lastRallyEnd = s.players[0].endurance; else regainedBetweenRallies = Math.max(regainedBetweenRallies, s.players[0].endurance - lastRallyEnd); } else lastRallyEnd = null;
   if (s.phase === 'interval') { await page.keyboard.press('Enter'); await sleep(300); continue; }
-  if (s.phase === 'preServe' && s.server === 0) {
+  if (s.phase === 'preServe' && s.server === 0 && s.players[0].toss < 0) {
     await sleep(700);
     await moveTo(size.w / 2, size.h - 30);
     await page.mouse.down();
@@ -144,7 +145,7 @@ while (Date.now() - t0 < 300000 && (plans.some((p) => !done[p.name]) || !letCall
     await snap('24-serve-aim');
     await page.mouse.up();
     serves++;
-    await sleep(250);
+    await page.waitForFunction(() => window.__squash.state().phase !== 'preServe', null, { timeout: 3000 });
     for (let k = 0; k < 200; k++) { const q = await state(); if (q.phase !== 'live' || q.flags.bounces > 0 || q.lastHitter !== 0) { if (q.phase === 'live' || (q.lastDecision && !/fault|out|down|not up/i.test(q.lastDecision.call || ''))) goodServes++; else console.log('serve result', JSON.stringify(q.lastDecision)); break; } await sleep(15); }
     continue;
   }
@@ -271,7 +272,7 @@ while (Date.now() - t0 < 90000 && !lunged) {
   const s = await live();
   if (s.phase === 'matchOver') break;
   if (s.phase === 'interval') { await page.keyboard.press('Enter'); await sleep(300); continue; }
-  if (s.phase === 'preServe' && s.server === 0) {
+  if (s.phase === 'preServe' && s.server === 0 && s.players[0].toss < 0) {
     await sleep(600);
     await moveTo(size.w / 2, size.h / 2);
     await page.mouse.down(); await sleep(40); await moveTo(size.w / 2 + 30, size.h / 2 - 150); await page.mouse.up();
@@ -341,7 +342,7 @@ while (Date.now() - t0 < 120000 && !lockOn) {
   const s = await live();
   if (s.phase === 'matchOver') break;
   if (s.phase === 'interval') { await page.keyboard.press('Enter'); await sleep(300); continue; }
-  if (s.phase === 'preServe' && s.server === 0) { await sleep(500); await page.evaluate(() => { window.__squash.hold(); window.__squash.release(); }); await sleep(200); continue; }
+  if (s.phase === 'preServe' && s.server === 0 && s.players[0].toss < 0) { await sleep(500); await page.evaluate(() => { window.__squash.hold(); window.__squash.release(); }); await sleep(200); continue; }
   if (s.phase === 'live' && s.toPlay === 0 && s.flags.reachedFront && s.players[0].swingT < 0) {
     const p = s.players[0];
     const dist = Math.hypot(s.ball.x - p.x, s.ball.z - p.z);
@@ -381,7 +382,7 @@ while (Date.now() - t0 < 150000 && intervals.length < waits.length) {
   const s = await live();
   // the earlier sections may have used the match up: play a fresh one
   if (s.phase === 'matchOver') { await page.evaluate(() => { window.__squash.start('medium', 5); window.__squash.setTimeScale(10); }); await sleep(400); continue; }
-  if (s.phase === 'preServe' && s.server === 0) { await page.evaluate(() => { window.__squash.hold(); window.__squash.release(); }); await sleep(120); continue; }
+  if (s.phase === 'preServe' && s.server === 0 && s.players[0].toss < 0) { await page.evaluate(() => { window.__squash.hold(); window.__squash.release(); }); await sleep(120); continue; }
   if (s.phase === 'interval') {
     const reasonsBefore = s.pauseReasons.length;
     await sleep(waits[intervals.length]);

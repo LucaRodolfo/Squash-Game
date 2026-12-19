@@ -23,6 +23,7 @@ await page.waitForFunction(() => window.__squash && window.__squash.ready, null,
 await page.waitForFunction(() => window.__squash.state().model !== 'loading', null, { timeout: 20000 });
 await page.evaluate(female => {
   const game = window.__squash;
+  game.set('courtIntro', false);
   game.set('voice', false);
   game.set('volume', 0);
   game.set('female', female);
@@ -54,7 +55,7 @@ if (s.server === 0 && s.phase === 'preServe') {
   await sleep(450);
   await cam(-1.2, 1.5, -2.2); await sleep(150); await snap('64-pose-aiming');
   // the serve, slowed right down so the overhead swing can be caught
-  await page.evaluate(() => window.__squash.setTimeScale(0.04));
+  await page.evaluate(() => window.__squash.setTimeScale(0.116));
   await cam(-1.6, 1.8, -2.4, 1.6);
   await page.evaluate(() => window.__squash.release());
   for (let i = 0; i < 5; i++) { await sleep(i === 0 ? 120 : 900); const n = await state(); console.log('serve frame', i, 'swingT', n.players[0].swingT.toFixed(3), 'ball y', n.ball.y.toFixed(2)); await snap('65-pose-serve-' + i); }

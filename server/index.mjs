@@ -9,6 +9,7 @@
 //   ALLOWED_ORIGINS  comma-separated sites allowed to connect, e.g.
 //                    https://bageled.bageled.workers.dev   (default: any site)
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +21,7 @@ const ALLOWED = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
-  '.glb': 'model/gltf-binary', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
+  '.wasm': 'application/wasm', '.glb': 'model/gltf-binary', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8',
 };
 
 const http = createServer(async (req, res) => {
@@ -41,6 +42,28 @@ const http = createServer(async (req, res) => {
     if (!info) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('The game has not been built yet: run "npm run build".'); return; }
     const ext = path.extname(file).toLowerCase();
     const hashed = file.includes(`${path.sep}assets${path.sep}`);
+    if (ext === '.mp3') {
+      // Support browser media requests without buffering the whole track per listener.
+      const size = info.size;
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start > end) {
+        res.writeHead(416, { 'content-range': `bytes */${size}` });
+        res.end();
+        return;
+      }
+      res.writeHead(range ? 206 : 200, {
+        'content-type': 'audio/mpeg', 'accept-ranges': 'bytes', 'content-length': end - start + 1,
+        'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
+        ...(range && { 'content-range': `bytes ${start}-${end}/${size}` }),
+      });
+      if (req.method === 'HEAD') { res.end(); return; }
+      const stream = createReadStream(file, { start, end });
+      res.on('close', () => stream.destroy());
+      stream.on('error', () => res.destroy()).pipe(res);
+      return;
+    }
     res.writeHead(200, {
       'content-type': TYPES[ext] ?? 'application/octet-stream',
       'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',

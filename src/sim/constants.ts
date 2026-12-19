@@ -46,4 +46,10 @@ export const LUNGE_DIST = REACH * 1.5;
 export const LUNGE_SPEED = 8.5;
 /** Shuffling is this fraction of sprint speed and costs no endurance. */
 export const SHUFFLE_FACTOR = 0.5;
+export const PERFECT_CONTACT = 0.96;
+export const LUNGE_COST = 0.2;
+export const PERFECT_RECOVERY = LUNGE_COST / 4;
 export const CUT_DURATION = 0.2;
+
+/** Time between the referee's decision and the next serve or interval. */
+export const POINT_BREAK = 1.9;

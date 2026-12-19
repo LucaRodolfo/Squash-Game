@@ -1,21 +1,27 @@
+import { SPLIT_TIME } from './sim/motion';
+import { Court, isCourt, resolveCourt } from './courts';
 import { installFeedback } from './feedback';
 import { Sound } from './audio';
+import { Music } from './music';
 import { BOAST_BUTTON, PAD_NAMES } from './gamepad';
 import { InputManager } from './input';
 import { PadMenu } from './padmenu';
 import { AimView, View } from './render/view';
+import { PointFade } from './render/pointFade';
+import { ShotReplay } from './render/replay';
+import { INTRO_SECONDS } from './render/courtIntro';
 import { TitleLogo } from './render/title';
 import { AIController, DIFFICULTY } from './sim/ai';
 import { COURT, DT, boxSide } from './sim/constants';
 import { clamp, V3 } from './sim/math';
-import { newFlags, trace } from './sim/rules';
+import { gameWon, newFlags, trace } from './sim/rules';
 import { AimPoint, ShotType, aimPointFrom, SERVE_AIM_Y, railAimHeight, serveContact, serveVelocity, yawTo } from './sim/shots';
 import { Net, SERVER_URL } from './net';
 import { Claim, HOST_EVENTS, Pose, Snapshot, applySnapshot, judgeClaim, poseOf, takeSnapshot } from './sim/online';
 import { Idx, Input, Sim, SimEvent, T_SPOT, emptyInput } from './sim/sim';
 import { Tutorial } from './sim/tutorial';
 import { Boast, boastSide, boastStyle, Lane, Swipe, rallySwipeType, readSwipe } from './sim/swipe';
-import { Settings, Stats2, UI, loadSettings, statEffects } from './ui';
+import { Settings, Stats2, UI, loadSettings, selectedFemale, statEffects } from './ui';
 
 declare global {
   interface Window {
@@ -59,16 +65,23 @@ const canvas = document.getElementById('game') as HTMLCanvasElement;
 // the code has arrived (the first slice of the bar); the player model is the rest
 loadProgress(0.12, 'Loading the court and players…');
 const logo = new TitleLogo();
-const view: View = new View(canvas, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
+const settings = loadSettings();
+const view: View = new View(canvas, settings.court, (f) => loadProgress(f === null ? null : 0.12 + 0.86 * f));
 started = true;
 const sound = new Sound();
-const settings = loadSettings();
+
 // a web page cannot open in fullscreen by itself: the setting follows what the browser is doing
 if (!DESKTOP) settings.fullscreen = false;
 
 let sim: Sim | null = null;
 let tutorial: Tutorial | null = null;
 let online: OnlineState | null = null;
+const replay = new ShotReplay();
+const pointFade = new PointFade();
+let pendingPoint: Extract<SimEvent, { type: 'rallyEnd' }> | null = null;
+let replayTime = 0;
+let servicePreview: Sim | null = null;
+let intro: { elapsed: number; guestReady: boolean } | null = null;
 let ai: AIController | null = null;
 let autoplay: AIController | null = null;
 let assist: AIController | null = null;
@@ -173,15 +186,26 @@ const STICK_YAW_PER_S = 2.0;
 const STICK_HEIGHT_PER_S = 3.8;
 
 function applySettings(): void {
-  view.selectPortrait(settings.female);
+  view.selectPortrait(selectedFemale(settings, online?.role === 'guest'));
   if (!sim && online?.role === 'guest' && ui.screen === 'room') {
-    online.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: settings.female });
+    online.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: selectedFemale(settings, true), supportsIntro: true });
   }
   sound.setVolume(settings.volume);
+  music.setVolume(settings.musicVolume);
   sound.voice = settings.voice;
   if (!settings.voice) sound.hush();
   view.showLanding = settings.landing;
-  view.shakeEnabled = settings.shake;
+  view.indicatorOpacity = settings.indicatorOpacity / 100;
+  if (!settings.replay) {
+    if (replay.active) finishReplay();
+    else replay.clear();
+  }
+  view.rallyCamera.dynamic = settings.dynamicCamera && settings.graphics !== 'performance';
+  if (!settings.celebrations && view.celebration) view.resetEffects();
+  view.rallyCamera.shakeEnabled = settings.shake;
+  if (!sim) view.preload(settings.court);
+  view.configure(settings);
+  view.dirty = true;
   input.rumbleEnabled = settings.rumble;
   applyFullscreen();
 }
@@ -228,6 +252,12 @@ const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
   settingsChanged: applySettings,
   click: () => { sound.unlock(); sound.click(); },
   createRoom: () => { void createRoom(); },
+  roomCourt: court => {
+    if (online?.role !== 'host' || sim) return;
+    online.court = court;
+    view.preload(court);
+    if (online.peer) online.net.send('court', court);
+  },
   roomPrediction: enabled => {
     if (online?.role !== 'host' || sim) return;
     online.prediction = enabled;
@@ -237,9 +267,13 @@ const ui = new UI(document.getElementById('ui') as HTMLElement, settings, {
   startOnline: () => startOnline(),
   leaveRoom: () => toMenu(),
 });
+const music = new Music(title => ui.track(title));
 ui.setOnlineAvailable(!!SERVER_URL);
 const zero = document.getElementById('bagel-zero')!;
 applySettings();
+music.start();
+window.addEventListener('keydown', () => music.start(), true);
+window.addEventListener('pointerdown', () => music.start(), true);
 
 // ------------------------------------------------------------------ pointer lock: the cursor cannot leave while playing
 function lockPointer(): void {
@@ -277,7 +311,7 @@ document.addEventListener('pointerlockchange', () => {
 let lockLostAt = -1e9;
 const pauseReasons: string[] = [];
 
-const playable = (): boolean => !!sim && mode === 'playing' && ui.screen === null;
+const playable = (): boolean => !intro && !!sim && mode === 'playing' && ui.screen === null;
 
 function currentAim(): AimPoint | null {
   if (!sim || aim.swipe) return null;
@@ -298,7 +332,7 @@ function shotMode(): ShotType {
 function beginAim(mode = settings.aimMode, source: typeof aim.source = 'left'): void {
   if (aim.holding || !playable() || !sim || tutorial?.settings) return;
   const serving = sim.phase === 'preServe' && sim.server === HUMAN;
-  if (sim.phase !== 'live' && !serving) return;
+  if (sim.phase !== 'live' && (!serving || sim.players[HUMAN].toss >= 0)) return;
   const swipe = !serving && (tutorial && !tutorial.match ? tutorial.swipe : mode === 'swipe');
   if (source === 'right' && !swipe) return;
   aim.holding = true;
@@ -407,6 +441,14 @@ function handlePad(dt: number): void {
   }
   if (mode !== 'playing') return;
 
+  if (replay.active) {
+    if (pad.pressed.has('a')) pointFade.endReplay();
+    return;
+  }
+  if (intro) {
+    if (pad.pressed.has('a')) finishIntro();
+    return;
+  }
   if (tutorial?.settings) {
     if (pad.pressed.has('a')) qSkip = true;
     return;
@@ -450,15 +492,30 @@ function handlePad(dt: number): void {
  * does not count on the web, so a pad-only player is told once what to do.
  */
 let soundHintShown = false;
+let rigPreview: ReturnType<View['createRigPreview']> = null;
 function unlockSound(): void {
   sound.unlock();
-  if (input.usingPad && !soundHintShown && !window.desktop && settings.volume > 0) {
+  if (input.usingPad && !soundHintShown && !window.desktop && (settings.volume > 0 || settings.musicVolume > 0)) {
     soundHintShown = true;
     window.setTimeout(() => { if (!sound.running()) ui.toast('Click or press any key once to turn the sound on', 6); }, 3000);
   }
 }
 window.addEventListener('keydown', (e) => {
   if (feedback.dialog.open) return;
+  if (rigPreview || (e.code === 'F9' && loaderDone && !online)) {
+    e.preventDefault();
+    input.keys.clear();
+    if (e.repeat) return;
+    if (!rigPreview) {
+      if (sim && mode === 'playing') setPaused(true);
+      rigPreview = view.createRigPreview();
+    } else if (e.code === 'Escape') {
+      rigPreview.close();
+      rigPreview = null;
+      view.dirty = true;
+    } else rigPreview.key(e.code, e.shiftKey);
+    return;
+  }
   if (ui.screen === 'title') {
     if (!loaderDone || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault();
@@ -485,6 +542,20 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (mode !== 'playing') return;
+  if (replay.active) {
+    if (ui.screen === null && (e.code === 'Space' || e.code === 'Enter')) {
+      e.preventDefault();
+      pointFade.endReplay();
+    }
+    return;
+  }
+  if (intro) {
+    if (ui.screen === null && (e.code === 'Space' || e.code === 'Enter')) {
+      e.preventDefault();
+      finishIntro();
+    }
+    return;
+  }
   if (e.code === 'Enter') qSkip = true;
   if (e.code === 'KeyR') qLet = true;
   if (e.code === 'Tab') qBox = true;
@@ -520,6 +591,14 @@ document.addEventListener('mousemove', (e) => {
 });
 document.addEventListener('mousedown', (e) => {
   sound.unlock();
+  if (replay.active && ui.screen === null && e.button === 0 && !feedback.dialog.open) {
+    pointFade.endReplay();
+    return;
+  }
+  if (intro && ui.screen === null && e.button === 0 && !feedback.dialog.open) {
+    finishIntro();
+    return;
+  }
   if (feedback.dialog.open || (e.button !== 0 && e.button !== 2) || !playable() || aim.holding) return;
   if ((e.target as HTMLElement).closest && (e.target as HTMLElement).closest('button')) return;
   if (document.pointerLockElement !== canvas) lockPointer();
@@ -529,8 +608,11 @@ document.addEventListener('mouseup', (e) => {
   if ((aim.source === 'left' && e.button === 0) || (aim.source === 'right' && e.button === 2)) releaseAim();
 });
 
+const moveInput = emptyInput();
+const stepInput = emptyInput();
+const offlineInputs: [Input, Input] = [stepInput, emptyInput()];
 function humanInput(): Input {
-  const inp = emptyInput();
+  const inp = moveInput;
   // WASD, the left stick (analogue: a light push is a slower run) or the D-pad
   const m = input.move();
   inp.mx = m.x;
@@ -550,12 +632,13 @@ function humanInput(): Input {
  */
 interface OnlineState {
   net: Net;
+  court: Court;
   prediction: boolean;
   role: 'host' | 'guest';
   /** Game speed for this match (the host's setting, used by both). */
   pace: number;
   /** Host: what the guest said about themselves on joining. */
-  peer: { name: string; stats: Stats2; female: boolean } | null;
+  peer: { name: string; stats: Stats2; female: boolean; supportsIntro: boolean } | null;
   /** Host: the guest's latest position, and their requests waiting for the next step. */
   peerPose: Pose | null;
   peerLet: boolean;
@@ -588,14 +671,15 @@ function newOnline(role: 'host' | 'guest'): OnlineState {
     down: () => { if (online && online.net === net) endOnline('Connection lost', 'The link to the multiplayer server dropped.'); },
     message: (type, data) => { if (online && online.net === net) { try { onNetMessage(type, data); } catch (e) { console.warn('bad network message', type, e); } } },
   });
-  return { net, role, prediction: settings.prediction, pace: settings.pace, peer: null, peerPose: null, peerLet: false, peerBox: null, peerSkip: false, mySkip: false, out: [], ack: 0, echo: 0, echoAt: 0, claims: 0, accepted: 0, claimId: 0, pending: null, rtt: 0, lastSend: 0 };
+  return { net, role, court: settings.court, prediction: settings.prediction, pace: settings.pace, peer: null, peerPose: null, peerLet: false, peerBox: null, peerSkip: false, mySkip: false, out: [], ack: 0, echo: 0, echoAt: 0, claims: 0, accepted: 0, claimId: 0, pending: null, rtt: 0, lastSend: 0 };
 }
 
 function showRoom(status: string): void {
   if (!online) return;
   const code = online.net.code;
   const link = code ? `${location.origin}${location.pathname}?room=${code}` : '';
-  ui.room({ code: code || '····', link, prediction: online.prediction, host: online.role === 'host', status, canStart: online.role === 'host' && !!online.peer });
+  view.selectPortrait(selectedFemale(settings, online.role === 'guest'));
+  ui.room({ code: code || '····', link, court: online.court, prediction: online.prediction, host: online.role === 'host', status, canStart: online.role === 'host' && !!online.peer });
 }
 
 async function createRoom(): Promise<void> {
@@ -624,7 +708,7 @@ async function joinRoom(raw: string): Promise<void> {
   try {
     await o.net.join(code);
     if (online !== o) return;
-    o.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: settings.female });
+    o.net.send('hello', { name: myName('Guest'), stats: settings.stats, female: selectedFemale(settings, true), supportsIntro: true });
     showRoom('You are in. Waiting for the host to start the match…');
   } catch (e) {
     if (online !== o) return;
@@ -634,6 +718,8 @@ async function joinRoom(raw: string): Promise<void> {
 }
 
 interface OnlineMatch {
+  syncIntro: boolean;
+  court: Court;
   prediction: boolean;
   female: [boolean, boolean];
   seed: number; bestOf: 3 | 5; pace: number; names: [string, string];
@@ -646,7 +732,8 @@ function startOnline(): void {
   if (!o || o.role !== 'host' || !o.peer) return;
   const a = statEffects(settings.stats), b = statEffects(o.peer.stats);
   const m: OnlineMatch = {
-    prediction: o.prediction,
+    syncIntro: o.peer.supportsIntro,
+    court: o.court, prediction: o.prediction,
     female: [settings.female, o.peer.female],
     seed: seedCounter++ * 7919, bestOf: settings.bestOf, pace: settings.pace,
     names: [myName('Host'), o.peer.name === myName('Host') ? o.peer.name + ' 2' : o.peer.name],
@@ -663,6 +750,9 @@ function beginOnline(m: OnlineMatch): void {
   if (!o) return;
   const host = o.role === 'host';
   HUMAN = host ? 0 : 1;
+  o.court = resolveCourt(m.court);
+  view.resetEffects();
+  view.selectCourt(o.court);
   view.selectPlayers(m.female?.[0] === true, m.female?.[1] === true);
   sim = new Sim({ seed: m.seed, bestOf: m.bestOf, names: m.names, speeds: m.speeds, sigmas: m.sigmas, driveSpeeds: m.driveSpeeds, hitHeats: m.hitHeats, endurances: m.endurances });
   if (host) {
@@ -686,8 +776,10 @@ function beginOnline(m: OnlineMatch): void {
   ui.show(null);
   ui.hud(true);
   canvas.classList.add('playing');
-  if (host) sim.startMatch();
+  if (host || m.syncIntro) sim.startMatch();
+  if (!host) sim.drainEvents(); // The host sends the actual announcements.
   ui.updateBoard(sim);
+  if (m.syncIntro) startIntro(o.court, sim.bestOf);
   lockPointer();
 }
 
@@ -696,10 +788,18 @@ function onNetMessage(type: string, data: unknown): void {
   if (!o) return;
   const d = (data ?? {}) as Record<string, unknown>;
   if (o.role === 'host') {
+    if (intro) {
+      if (type === 'introReady') {
+        intro.guestReady = true;
+        if (intro.elapsed >= INTRO_SECONDS) finishIntro();
+      }
+      return;
+    }
     if (type === 'hello') {
       const st = (d.stats ?? {}) as Record<string, unknown>;
-      o.peer = { name: clean(d.name, 'Guest'), female: d.female === true, stats: { power: unit(st.power), legs: unit(st.legs) } };
+      o.peer = { supportsIntro: d.supportsIntro === true, name: clean(d.name, 'Guest'), female: d.female === true, stats: { power: unit(st.power), legs: unit(st.legs) } };
       if (!sim) {
+        o.net.send('court', o.court);
         o.net.send('prediction', o.prediction);
         showRoom(`${o.peer.name} is here. Start the match when you are both ready.`);
       }
@@ -722,7 +822,11 @@ function onNetMessage(type: string, data: unknown): void {
       if (d.skip) o.peerSkip = true;
     }
   } else {
-    if (type === 'prediction' && !sim && typeof data === 'boolean') {
+    if (type === 'court' && !sim && isCourt(data)) {
+      o.court = data;
+      view.preload(data);
+      ui.syncRoomCourt(data);
+    } else if (type === 'prediction' && !sim && typeof data === 'boolean') {
       o.prediction = data;
       ui.syncRoomPrediction(data);
     } else if (type === 'start') beginOnline(data as OnlineMatch);
@@ -734,6 +838,7 @@ function onNetMessage(type: string, data: unknown): void {
 function onSnapshot(s: Snapshot): void {
   const o = online;
   if (!sim || !o || !s || !s.ball || !s.pose) return;
+  if (intro) openPlay(); // The first snapshot releases the waiting guest.
   const now = performance.now();
   if (s.echo > 0) {
     const rtt = now - s.echo - s.hold;
@@ -742,14 +847,16 @@ function onSnapshot(s: Snapshot): void {
   // after our own hit, keep our ball until the host has answered (or half a second passes)
   const hold = !!o.pending && s.ack < o.pending.id && now - o.pending.at < 600;
   if (o.pending && !hold) o.pending = null;
-  const wasPhase = sim.phase;
+  const wasPhase = sim.phase, previousBox = sim.serveBox;
   applySnapshot(sim, s, { me: HUMAN, holdRally: hold, lead: Math.min(0.12, o.rtt / 1000) });
   for (const e of s.events ?? []) {
     if (e.type === 'hit' && e.player === HUMAN) continue; // already seen and heard when we struck it
+    if (e.type === 'hit') sim.players[HUMAN].split = SPLIT_TIME;
     if (e.type === 'serveSetup') { sim.placeForServe(); before.valid = false; }
     if (e.type === 'rallyEnd') o.pending = null;
     handle(e);
   }
+  if (sim.phase === 'preServe' && previousBox !== sim.serveBox) ui.updateBoard(sim);
   if (wasPhase === 'interval' && sim.phase !== 'interval' && ui.screen === 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
 }
 
@@ -782,7 +889,8 @@ function onlineEvent(e: SimEvent): void {
     if (HOST_EVENTS.has(e.type)) o.out.push(e);
   } else if (e.type === 'hit' && e.player === HUMAN) {
     // we struck the ball on our screen: ask the host to make it so
-    const c: Claim = { id: ++o.claimId, kind: e.shot === 'serve' ? 'serve' : 'hit', p: e.p, v: e.v, shot: e.shot === 'serve' ? 'drive' : e.shot };
+    const c: Claim = { id: ++o.claimId, quality: e.quality, volley: e.volley, delivery: e.delivery,
+      kind: e.shot === 'serve' ? 'serve' : 'hit', p: e.p, v: e.v, shot: e.shot === 'serve' ? 'drive' : e.shot };
     o.pending = { id: c.id, at: performance.now() };
     o.net.send('claim', c);
   }
@@ -791,7 +899,7 @@ function onlineEvent(e: SimEvent): void {
 /** Sixty times a second each side tells the other where things are. */
 function onlineSend(now: number): void {
   const o = online;
-  if (!o || !sim || now - o.lastSend < 1000 / 60 - 1) return;
+  if (intro || !o || !sim || now - o.lastSend < 1000 / 60 - 1) return;
   o.lastSend = now;
   if (o.role === 'host') {
     if (!o.peer) return;
@@ -804,9 +912,18 @@ function onlineSend(now: number): void {
 
 /** Leave the room, if we are in one. */
 function dropOnline(): void {
+  servicePreview = null;
+  pointFade.reset();
+  ui.pointFade(0);
+  pendingPoint = null;
+  replay.clear();
+  ui.replay(null);
+  intro = null;
+  view.introProgress = null;
   if (online) { const n = online.net; online = null; n.leave(); }
   HUMAN = 0;
   ui.setOnline(false);
+  view.selectPortrait(settings.female);
 }
 
 /** The room is over (the opponent went, or the connection did): say so, and offer the way back. */
@@ -825,6 +942,34 @@ function endOnline(title: string, text: string): void {
 }
 
 // ------------------------------------------------------------------ match control
+// The simulation and serve clock stay still behind the camera move. Online,
+// players skip independently and the host waits for the guest's ready signal.
+function startIntro(court: Court, bestOf: number): void {
+  if (!settings.courtIntro && !online) return;
+  intro = { elapsed: 0, guestReady: false };
+  view.introProgress = 0;
+  view.setPath(null);
+  ui.startIntro(court, bestOf);
+  if (!settings.courtIntro) finishIntro();
+}
+
+function finishIntro(): void {
+  if (!intro) return;
+  if (intro.elapsed < INTRO_SECONDS) {
+    intro.elapsed = INTRO_SECONDS;
+    view.introProgress = 1;
+    ui.introProgress(1);
+    if (online?.role === 'guest') online.net.send('introReady', true);
+  }
+  if (!online || (online.role === 'host' && intro.guestReady)) openPlay();
+}
+
+function openPlay(): void {
+  intro = null;
+  view.introProgress = null;
+  ui.hud(true);
+}
+
 /** Clear everything left over from the last match. */
 function resetForMatch(): void {
   qSwipe = undefined; qBoast = undefined;
@@ -839,7 +984,9 @@ function resetForMatch(): void {
 
 function startMatch(course: Tutorial | null = null, firstServer?: Idx): void {
   tutorial = course;
-  view.selectPlayers(settings.female, false);
+  view.resetEffects();
+  view.selectCourt(settings.court);
+  view.selectPlayers(settings.female, !settings.female);
   dropOnline();
   const cfg = DIFFICULTY[course ? 'easy' : settings.difficulty];
   const fx = statEffects(settings.stats);
@@ -865,6 +1012,7 @@ function startMatch(course: Tutorial | null = null, firstServer?: Idx): void {
   else sim.startMatch(firstServer);
   ui.coach(course, sim);
   ui.updateBoard(sim);
+  if (!course) startIntro(settings.court, sim.bestOf);
   lockPointer();
 }
 
@@ -956,6 +1104,36 @@ function runQte(dt: number): void {
   ui.qte({ pos: qte.pos, zone: qte.zone, result: qte.result });
 }
 
+function showPoint(e: Extract<SimEvent, { type: 'rallyEnd' }>): void {
+  if (!sim) return;
+  const quiet = timeScale > 4;
+  if (!replay.active && settings.celebrations && !quiet && !sim.soloPractice && e.winner !== null) {
+    view.celebrate(sim, e.winner);
+  }
+  const why = e.rule && e.detail ? `Rule ${e.rule} · ${e.detail}` : e.detail;
+  ui.call(e.calls, why, view.celebration ? 1.65 / pace() : 1.65, { winner: e.winner, name: e.winner === null ? '' : sim.players[e.winner].name });
+  if (!quiet) sound.say(e.calls.join('. '));
+  ui.updateBoard(sim, e.winner);
+}
+
+function finishReplay(): void {
+  replay.clear();
+  ui.replay(null);
+  view.resetEffects();
+  const point = pendingPoint;
+  pendingPoint = null;
+  if (!sim || sim.phase !== 'dead') return;
+  if (point) {
+    showPoint(point);
+    if (!view.celebration) {
+      sim.finishPointBreak();
+      for (const event of sim.drainEvents()) handle(event);
+    }
+  } else if (online && !gameWon(sim.score[sim.server], sim.score[1 - sim.server])) {
+    servicePreview = replay.servicePreview(sim);
+  }
+}
+
 function handle(e: SimEvent): void {
   if (!sim) return;
   const quiet = timeScale > 4;
@@ -963,23 +1141,40 @@ function handle(e: SimEvent): void {
     case 'swing':
       if (!quiet) sound.swish();
       break;
+    case 'brake':
+      if (!quiet) { sound.squeak(e.player); view.effects.scuff(sim.players[e.player]); }
+      break;
     case 'lunge':
-      if (!quiet) sound.squeak();
+      if (!quiet) sound.squeak(e.player);
       if (e.player === HUMAN) {
         if (aim.holding) railAim();
         lock.live = true; lock.aimed = aim.holding; lock.wantLunge = false; lock.t = 0;
       }
       break;
     case 'hit':
+      if (settings.replay && !quiet && !sim.soloPractice) replay.record(sim, e);
+      if (e.shot === 'serve') ui.clearCall();
       if (!quiet) sound.hit(e.speed);
-      if (e.speed > 29) view.kick(0.012 + (e.speed - 29) * 0.002);
       if (e.player === HUMAN) {
-        ui.speed(e.speed * 3.6); lastHumanShot = e.shot; clearLock();
+        lastHumanShot = e.shot; clearLock();
         // a short buzz, stronger for a harder hit (drops are about 8 m/s, the hardest drives about 40)
         const power = clamp((e.speed - 6) / 34, 0, 1);
         if (!quiet && !autoplay) { lastRumble = power; input.rumble(power, 50 + 70 * power); }
       }
-      if (!quiet) view.hitFx(e.p, e.speed, e.player);
+      if (!quiet) {
+        view.hitFx(e);
+        if (settings.shotInfo && e.player === HUMAN) {
+          const style = view.effects.shotLabel;
+          const boast = sim.players[HUMAN].swingBoast;
+          const name = style === 'serve' ? (e.delivery === 'lob' ? 'Lob serve' : e.delivery === 'short' ? 'Short serve' :
+            e.delivery === 'power' ? 'Power serve' : 'Serve') :
+            style === 'boast' && boast && boast !== 'standard' ? boast + ' boast' :
+            style === 'smash' ? 'Power smash' : style === 'cross' ? 'Crosscourt' :
+            style === 'drop' ? 'Drop shot' : style;
+          ui.shotInfo(e.volley && style !== 'smash' ? 'Volley ' + name : name, e.speed * 3.6);
+        }
+        if (settings.comicLabels) ui.shotPop(e.quality, view.contactScreen(e.p), view.contactScreen(e.p, e.v), view.effects.minimal);
+      }
       refreshLanding();
       break;
     case 'bounce':
@@ -988,7 +1183,6 @@ function handle(e: SimEvent): void {
         else if (e.surface === 'floor') sound.floor(e.speed);
         else sound.wall(e.speed);
       }
-      if (e.tin) view.kick(0.03);
       view.addMark(e.surface, e.p, e.speed, e.tin);
       if (e.surface !== 'floor') refreshLanding();
       break;
@@ -1001,16 +1195,27 @@ function handle(e: SimEvent): void {
       ui.updateBoard(sim);
       break;
     case 'rallyEnd': {
-      const why = e.rule && e.detail ? `Rule ${e.rule} · ${e.detail}` : e.detail;
-      ui.call(e.calls, why);
-      if (!quiet) sound.say(e.calls.join('. '));
-      ui.updateBoard(sim);
+      if (!quiet && settings.replay && !sim.soloPractice && e.winner !== null && replay.start(sim, !!online, pace())) {
+        view.resetEffects();
+        view.setPath(null);
+        replayTime = 0;
+        ui.celebration(false);
+        pointFade.enter();
+        if (!online) pendingPoint = e;
+      }
+      if (!pendingPoint) showPoint(e);
+      if (view.celebration) pointFade.enter();
       view.landingPoint = null;
       aim.holding = false;
       clearLock();
       break;
     }
     case 'serveSetup':
+      before.valid = false;
+      servicePreview = null;
+      replay.clear();
+      ui.replay(null);
+      view.resetEffects();
       ui.updateBoard(sim);
       break;
     case 'gameEnd':
@@ -1076,18 +1281,19 @@ function hints(): void {
  * players stand still on some frames and jump on others. Instead each frame draws a blend of the
  * last two steps, as far along as the time that has actually passed.
  */
+const sides = [0, 1] as const;
 const before = { ball: { x: 0, y: 0, z: 0 }, players: [{ x: 0, z: 0 }, { x: 0, z: 0 }], valid: false };
 function rememberStep(s: Sim): void {
   before.ball.x = s.ball.p.x; before.ball.y = s.ball.p.y; before.ball.z = s.ball.p.z;
-  for (const i of [0, 1]) { before.players[i].x = s.players[i].x; before.players[i].z = s.players[i].z; }
+  for (const i of sides) { before.players[i].x = s.players[i].x; before.players[i].z = s.players[i].z; }
   before.valid = true;
 }
 const held = { ball: { x: 0, y: 0, z: 0 }, players: [{ x: 0, z: 0 }, { x: 0, z: 0 }] };
 /** Draw the frame with positions blended between the previous step and the current one. */
-function drawBlended(s: Sim, alpha: number, draw: () => void): void {
+function drawBlended(s: Sim, alpha: number, dt: number, av: AimView | null): void {
   const b = s.ball.p;
   held.ball.x = b.x; held.ball.y = b.y; held.ball.z = b.z;
-  for (const i of [0, 1]) { held.players[i].x = s.players[i].x; held.players[i].z = s.players[i].z; }
+  for (const i of sides) { held.players[i].x = s.players[i].x; held.players[i].z = s.players[i].z; }
   if (before.valid && alpha < 1) {
     // a jump (new rally, players sent to their boxes) is not something to glide through
     if (Math.hypot(b.x - before.ball.x, b.y - before.ball.y, b.z - before.ball.z) < 0.6) {
@@ -1095,14 +1301,14 @@ function drawBlended(s: Sim, alpha: number, draw: () => void): void {
       b.y = before.ball.y + (b.y - before.ball.y) * alpha;
       b.z = before.ball.z + (b.z - before.ball.z) * alpha;
     }
-    for (const i of [0, 1]) {
+    for (const i of sides) {
       const p = s.players[i], q = before.players[i];
       if (Math.hypot(p.x - q.x, p.z - q.z) < 0.3) { p.x = q.x + (p.x - q.x) * alpha; p.z = q.z + (p.z - q.z) * alpha; }
     }
   }
-  try { draw(); } finally {
+  try { view.update(s, dt, HUMAN, av, !autoplay && s.phase === 'live'); } finally {
     b.x = held.ball.x; b.y = held.ball.y; b.z = held.ball.z;
-    for (const i of [0, 1]) { s.players[i].x = held.players[i].x; s.players[i].z = held.players[i].z; }
+    for (const i of sides) { s.players[i].x = held.players[i].x; s.players[i].z = held.players[i].z; }
   }
 }
 
@@ -1112,13 +1318,20 @@ let prevFrame = last;
 let lastDraw = 0;
 let previousScreen: typeof ui.screen = null;
 let lastMatchFrame = false;
-let squeakCool = 0;
-const prevVel = [{ x: 0, z: 0 }, { x: 0, z: 0 }];
 
 function frameTick(now: number): void { frame(now); }
 function frame(now: number, background = false): void {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  // The first animation timestamp can predate initialization or a background tick.
+  const dt = clamp((now - last) / 1000, 0, 0.05);
   last = now;
+  const playing = mode === 'playing' && !intro;
+  music.mix(dt, playing, replay.active || (playing && !!tutorial && !tutorial.match && pace() < 0.8),
+    settings.voice && !!window.speechSynthesis?.speaking);
+  if (rigPreview) {
+    rigPreview.render(view.renderer, dt);
+    requestAnimationFrame(frameTick);
+    return;
+  }
   ui.tick(dt);
   const matchFrame = loaderDone && !document.hidden && mode === 'playing' && !background;
   if (matchFrame && lastMatchFrame) {
@@ -1138,16 +1351,34 @@ function frame(now: number, background = false): void {
   // backdrop is static. Never throttle a live match behind an online menu.
   const screen = ui.screen;
   const drawInterval = mode === 'paused' ? Infinity : !sim ? 1000 / 30 - 1 : 0;
-  if (!DESKTOP && !background && loaderDone && lastDraw && previousScreen === screen
+  if (!background && loaderDone && !view.dirty && lastDraw && previousScreen === screen
       && now - lastDraw < drawInterval) {
     onlineSend(now);
     requestAnimationFrame(frameTick);
     return;
   }
   const drawDt = lastDraw ? Math.min(0.1, (now - lastDraw) / 1000) : dt;
-  if (!background) { lastDraw = now; previousScreen = screen; }
+  if (!background) { view.dirty = false; lastDraw = now; previousScreen = screen; }
+  if (sim && intro && mode === 'playing') {
+    if (intro.elapsed < INTRO_SECONDS) {
+      if (!settings.courtIntro || intro.elapsed + dt >= INTRO_SECONDS) finishIntro();
+      else {
+        intro.elapsed += dt;
+        view.introProgress = intro.elapsed / INTRO_SECONDS;
+        ui.introProgress(view.introProgress);
+      }
+    }
+    if (intro) {
+      if (!background) {
+        view.update(sim, dt, HUMAN, null, false);
+        view.render();
+        requestAnimationFrame(frameTick);
+      }
+      return;
+    }
+  }
   if (sim && mode === 'playing') {
-    acc += dt * timeScale * pace();
+    if (!pendingPoint) acc += dt * timeScale * pace();
     const base = humanInput();
     let steps = 0;
     const maxSteps = Math.ceil(12 * timeScale) + 2;
@@ -1161,7 +1392,8 @@ function frame(now: number, background = false): void {
         h.skip = qSkip;
         if (steps === 1) qSkip = false;
       } else {
-        h = { ...base };
+        h = Object.assign(stepInput,base);
+        h.swipe = h.boast = h.rail = undefined;
         if (settings.autoMove && assist && !online && !tutorial && sim.phase === 'live' && base.mx === 0 && base.mz === 0) {
           const a = assist.think(sim);
           h.mx = a.mx;
@@ -1196,14 +1428,20 @@ function frame(now: number, background = false): void {
         if (drill.next) { startMatch(drill); break; }
         continue;
       }
-      if (!online) sim.step([h, (ai as AIController).think(sim)]);
+      if (!online) {
+        offlineInputs[0] = h;
+        offlineInputs[1] = (ai as AIController).think(sim);
+        sim.step(offlineInputs);
+      }
       else if (online.role === 'host') hostStep(sim, h);
       else guestStep(sim, h);
-      for (const e of sim.drainEvents()) {
+      if (sim.events.length) for (const e of sim.drainEvents()) {
         if (e.type === 'rallyEnd') tutorial?.recordPoint(e.winner);
         onlineEvent(e);
         handle(e);
       }
+      if (settings.replay && timeScale <= 4 && (sim.phase === 'live' || (sim.phase === 'preServe' && sim.players[sim.server].toss >= 0))) replay.record(sim);
+      if (pendingPoint) { acc = 0; break; }
       if (tutorial?.complete) {
         toMenu();
         sound.applause(3);
@@ -1213,6 +1451,7 @@ function frame(now: number, background = false): void {
       }
       if (tutorial?.match && sim.phase === 'matchOver') { startMatch(tutorial); break; }
       if (!sim) break; // the match ended under us
+      if (sim.phase === 'preServe' && oldBox !== sim.serveBox) ui.updateBoard(sim);
       if (aim.holding && sim.phase === 'preServe' && sim.server === HUMAN && oldBox !== sim.serveBox) {
         const pl = sim.players[HUMAN];
         aim.yaw = yawTo(pl.x, pl.z, 0, 0);
@@ -1221,30 +1460,52 @@ function frame(now: number, background = false): void {
       if (wasInterval && sim.phase !== 'interval') { ui.show(null); canvas.classList.add('playing'); lockPointer(); }
     }
     if (acc > DT * maxSteps) { acc = 0; before.valid = false; }
+    if (steps > 0 && timeScale <= 4 && sim.phase === 'live') {
+      sound.footwork(0, sim.players[0]);
+      if (!sim.soloPractice) sound.footwork(1, sim.players[1]);
+    }
     if (sim.phase === 'interval') ui.intervalClock(sim.intervalTimer);
     if (sim.phase !== 'live' && !(sim.phase === 'preServe' && sim.server === HUMAN)) aim.holding = false;
     hints();
     runQte(dt);
     // the flight line only changes when the simulation has moved on
     if (steps > 0 || aim.holding) showFlight();
+    ui.ballHeat(sim.ball.heat);
     ui.endurance(sim);
 
-    // shoe squeaks on sharp changes of direction
-    squeakCool -= dt;
-    for (const i of [0, 1]) {
-      const p = sim.players[i];
-      const dv = Math.hypot(p.vx - prevVel[i].x, p.vz - prevVel[i].z);
-      if (dv > 1.6 && squeakCool <= 0 && timeScale <= 4 && sim.phase === 'live') { sound.squeak(); squeakCool = 0.25 + Math.random() * 0.3; }
-      prevVel[i].x = p.vx; prevVel[i].z = p.vz;
-    }
     let av: AimView | null = null;
     const a = aim.holding && !autoplay ? currentAim() : null;
     if (a) {
       const pl = sim.players[HUMAN];
       av = { origin: { x: pl.x, y: 1.15, z: pl.z }, point: a.p, surface: a.surface, mode: shotMode() as AimView['mode'] };
     }
+    view.charging = !!(sim.phase === 'live' && sim.toPlay === HUMAN && aim.holding && aim.swipe && !boastSelected()
+      && rallySwipeType(aim.swipe.shot, sim.ball.p.y) === 'smash');
     const s = sim;
-    drawBlended(s, clamp(acc / DT, 0, 1), () => view.update(s, dt * pace(), HUMAN, av, !autoplay && s.phase === 'live'));
+    if (s.phase !== 'dead') servicePreview = null;
+    if (replay.active && s.phase !== 'dead') finishReplay();
+    if (replay.active && replay.progress >= 1) pointFade.endReplay();
+    const cut = pointFade.step(dt, s.phase === 'dead', !!view.celebration?.returning);
+    ui.pointFade(pointFade.opacity);
+    if (cut === 'hold') {
+      // Keep simulation and room messages moving, but retain the last rendered frame.
+      onlineSend(now);
+      if (!background) requestAnimationFrame(frameTick);
+      return;
+    }
+    if (cut === 'finishReplay') finishReplay();
+    const picture = replay.active ? replay.sample(dt, hit => view.hitFx(hit)) : null;
+    if (picture) {
+      const elapsed = replayTime ? Math.max(0, picture.time - replayTime) : 0;
+      replayTime = picture.time;
+      view.charging = false;
+      view.update(picture, elapsed, HUMAN, null, false);
+      ui.replay(replay.progress);
+    } else if (servicePreview) {
+      view.update(servicePreview, dt * pace(), HUMAN, null, false);
+    } else {
+      drawBlended(s, clamp(acc / DT, 0, 1), dt * pace(), av);
+    }
   } else if (sim) {
     view.update(sim, 0, HUMAN, null, false);
   } else if (ui.screen !== 'title') {
@@ -1255,9 +1516,10 @@ function frame(now: number, background = false): void {
   if (ui.screen === 'title') logo.render(view.renderer, zero, now);
   else view.render();
   const ballPos = sim ? view.ballScreen() : null;
-  if (sim) ui.playerTags(view.playerScreen(0), view.playerScreen(1), ballPos);
+  if (sim) ui.celebration(!!view.celebration);
+  if (sim && !view.celebration) ui.playerTags(view.playerScreen(0), view.playerScreen(1), ballPos);
   const swipe = aim.holding && playable() && !autoplay ? aim.swipe : null;
-  ui.swipeRing(swipe, ballPos, boastSelected(), !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0);
+  ui.swipeRing(swipe, ballPos, boastSelected(), !!swipe && !!sim && sim.canHit(HUMAN) && sim.inReach(HUMAN) && sim.players[HUMAN].swingT < 0, view.charging);
   requestAnimationFrame(frameTick);
 }
 requestAnimationFrame(frameTick);
@@ -1300,7 +1562,7 @@ window.__squash = {
   /** Where the ball was drawn in the last frame. */
   ballDrawn: () => view.ballDrawn(),
   /** What the last frame cost to draw. */
-  renderInfo: () => ({ ...view.renderer.info.render, geometries: view.renderer.info.memory.geometries, textures: view.renderer.info.memory.textures, dpr: view.renderer.getPixelRatio(), resScale: view.resScale, size: [canvas.width, canvas.height] }),
+  renderInfo: () => ({ court: view.activeArenas[0], arenas: view.activeArenas, ...view.renderer.info.render, geometries: view.renderer.info.memory.geometries, textures: view.renderer.info.memory.textures, dpr: view.renderer.getPixelRatio(), resScale: view.resScale, size: [canvas.width, canvas.height] }),
   /** Inspection camera (null restores the match camera). */
   camera: (c: { pos: [number, number, number]; look: [number, number, number] } | null) => { view.debugCamera = c; },
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => { settings[key] = value; ui.syncSettings(); applySettings(); },
@@ -1328,11 +1590,12 @@ window.__squash = {
     if (!sim) return { mode, screen: ui.screen, phase: 'none', settings, soundRunning: sound.running(), padMode: input.usingPad, padType: input.padKind, model: view.modelStatus, modelInfo: view.modelInfo };
     const a = aim.holding ? currentAim() : null;
     return {
-      mode, screen: ui.screen, phase: sim.phase, score: sim.score, games: sim.games, history: sim.gameHistory, server: sim.server,
+      mode, screen: ui.screen, replay: replay.active, intro: view.introProgress, phase: sim.phase, score: sim.score, games: sim.games, history: sim.gameHistory, server: sim.server,
       serveBox: sim.serveBox, boxChoice: sim.boxChoice, winner: sim.winner, time: sim.time, stats: sim.stats, toPlay: sim.toPlay,
-      ball: sim.ball.p, canHit: sim.canHit(HUMAN), inReach: sim.inReach(HUMAN),
+      ball: sim.ball.p, ballHeat: sim.ball.heat, canHit: sim.canHit(HUMAN), inReach: sim.inReach(HUMAN),
       players: sim.players.map((p, i) => ({
-        female: view.isFemale(i), cut: p.cut,
+        female: view.isFemale(i), cut: p.cut, stride: p.stride, split: p.split, brake: p.brake,
+        toss: p.toss, delivery: p.delivery,
         x: p.x, z: p.z, face: p.face, endurance: p.endurance, enduranceMax: p.enduranceMax, speed: Math.hypot(p.vx, p.vz), topSpeed: p.speed, sigma: p.sigma,
         driveSpeed: p.driveSpeed, ready: p.ready, swingT: p.swingT, lunging: !!p.lunge, lungeBonus: p.lungeBonus, shuffling: p.shuffling,
       })),

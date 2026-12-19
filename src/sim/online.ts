@@ -3,6 +3,7 @@
 // guest's Sim is a "follower" that moves its own player and flies the ball locally between
 // snapshots (see the online section of Sim).
 import { BallState, Contact, copyBall, stepBall } from './ball';
+import type { MotionState, Delivery } from './motion';
 import { DT } from './constants';
 import { V3, clone } from './math';
 import { FlightFlags, judgeContact } from './rules';
@@ -10,7 +11,7 @@ import { ShotType } from './shots';
 import type { Idx, Phase, Sim, SimEvent, Stats } from './sim';
 
 /** Where a player is and what their body is doing: everything the other screen needs to draw them. */
-export interface Pose {
+export interface Pose extends MotionState {
   x: number; z: number; vx: number; vz: number; face: number;
   /** -1 when idle, otherwise seconds into the swing. */
   swingT: number;
@@ -29,6 +30,10 @@ const r3 = (n: number): number => Math.round(n * 1000) / 1000;
 export function poseOf(sim: Sim, i: Idx): Pose {
   const p = sim.players[i];
   return {
+    intercept: p.intercept,
+    stride: r3(p.stride ?? 0), breathPhase: r3(p.breathPhase), split: r3(p.split),
+    brake: r3(p.brake), brakeAngle: r3(p.brakeAngle), lungeAngle: r3(p.lungeAngle),
+    toss: r3(p.toss), delivery: p.delivery,
     x: r3(p.x), z: r3(p.z), vx: r3(p.vx), vz: r3(p.vz), face: r3(p.face), swingT: p.swingT < 0 ? -1 : r3(p.swingT), swingShot: p.swingShot,
     shuffling: p.shuffling, ready: p.ready, target: p.aimTarget ? { x: r3(p.aimTarget.x), y: r3(p.aimTarget.y), z: r3(p.aimTarget.z) } : null,
     lunging: !!p.lunge, lungeBonus: r3(p.lungeBonus), endurance: r3(p.endurance), cut: r3(p.cut),
@@ -159,10 +164,15 @@ export interface Claim {
   p: V3;
   v: V3;
   shot: ShotType;
+  quality?: number;
+  volley?: boolean;
+  delivery?: Delivery;
 }
 
 /** Host: rule on a claim. */
 export function judgeClaim(sim: Sim, guest: Idx, c: Claim): boolean {
   if (!c || !c.p || !c.v) return false;
-  return c.kind === 'serve' ? sim.claimServe(guest, c.p, c.v) : sim.claimHit(guest, c.p, c.v, c.shot);
+  const quality = typeof c.quality === 'number' && c.quality >= 0 && c.quality <= 1 ? c.quality : undefined;
+  return c.kind === 'serve' ? sim.claimServe(guest, c.p, c.v, quality, c.delivery)
+    : sim.claimHit(guest, c.p, c.v, c.shot, quality, c.volley);
 }

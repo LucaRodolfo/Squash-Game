@@ -1,11 +1,14 @@
+const playerIndices = [0, 1] as const;
 // The match simulation: players, serving, rallies, the automatic referee and scoring.
 // Deterministic and fixed-timestep; has no rendering or browser dependencies.
 import { BallState, Contact, newBall, stepBall } from './ball';
 import type { Pose } from './online';
+import { PERFECT_CONTACT, LUNGE_COST, PERFECT_RECOVERY } from './constants';
+import { advanceMotion, BRAKE_TIME, brakePlant, deliveryFor, initialMotion, SPLIT_TIME, tossSeconds, type Delivery, type MotionState } from './motion';
 import { Boast, swipeBoast, Lane, rallySwipeType, swipeError, swipeShot } from './swipe';
 import {
   BALL_R, BODY_HIT_R, Box, COURT, DT, LUNGE_DIST, LUNGE_SPEED, PLAYER_H, PLAYER_R, REACH, REACH_MAX_Y, REACH_MIN_Y, SHUFFLE_FACTOR,
-  CUT_DURATION, SWING_END, SWING_START, SWING_TOTAL, boxSide,
+  POINT_BREAK, CUT_DURATION, SWING_END, SWING_START, SWING_TOTAL, boxSide,
 } from './constants';
 import { RNG, V3, clamp, clone, distXZ, segDist } from './math';
 import {
@@ -52,7 +55,7 @@ export interface Input {
 }
 export const emptyInput = (): Input => ({ mx: 0, mz: 0, swing: null, aimX: 0, aimY: 0.3, shotVel: null, shotFn: null, let: false, box: null, skip: false, ready: false, target: null, shuffle: false, lunge: false, power: false });
 
-export interface PlayerState {
+export interface PlayerState extends MotionState {
   swingSwipe?: Lane;
   swingBoast?: Boast;
   cut: number; // seconds remaining in the timed shuffle push-off
@@ -99,7 +102,8 @@ export interface PlayerState {
 export type SimEvent =
   | { type: 'swing'; player: Idx }
   | { type: 'lunge'; player: Idx }
-  | { type: 'hit'; player: Idx; shot: ShotType | 'serve'; speed: number; p: V3; v: V3 }
+  | { type: 'brake'; player: Idx }
+  | { type: 'hit'; player: Idx; shot: ShotType | 'serve'; quality: number; speed: number; p: V3; v: V3; volley?: boolean; delivery?: Delivery }
   | { type: 'bounce'; surface: Contact['surface']; p: V3; speed: number; tin: boolean }
   | { type: 'bodyHit'; player: Idx; p: V3 }
   | { type: 'rallyEnd'; winner: Idx | null; calls: string[]; detail: string; rule: string }
@@ -191,11 +195,12 @@ class Footwork {
 export const ENDURANCE_DRAIN = 0.013;
 export const ENDURANCE_T_REGEN = 0.03;
 export const T_RADIUS = 0.9;
-const LUNGE_COST = 0.06;
+
 
 export class Sim {
   /** No opponent or interference calls in the solo tutorial drills. */
   soloPractice = false;
+  private readonly contacts: Contact[] = [];
   private footwork = [new Footwork(), new Footwork()];
   time = 0;
   phase: Phase = 'idle';
@@ -231,6 +236,7 @@ export class Sim {
   intervalTimer = 0;
   intervalLength: number;
   preServeTime = 0;
+  private committedServe: Input | null = null;
   /** Seconds the two players have been in continuous body contact. */
   touching = 0;
   lastDecision: { call: string; rule: string; reason: string } | null = null;
@@ -273,6 +279,7 @@ export class Sim {
     const speeds = opts.speeds ?? [4.8, 4.4];
     const sigmas = opts.sigmas ?? [0.012, 0.025];
     const mk = (i: Idx): PlayerState => ({
+      ...initialMotion(),
       name: names[i], x: i === 0 ? 1.6 : -1.6, z: 7, vx: 0, vz: 0, swingT: -1, swingShot: 'drive', swingAimX: 0, swingAimY: 0.3,
       swingVel: null, swingFn: null, swingHit: false, aimX: 0, aimY: 0.3, speed: speeds[i], sigma: sigmas[i], lastHitTime: -10,
       face: 0, endurance: (opts.endurances ?? [1, 1])[i], enduranceMax: (opts.endurances ?? [1, 1])[i], shuffling: false, cut: 0, ready: false, aimTarget: null, swingTarget: null, swingRail: false, lunge: null, lungeBonus: 0, lungeCool: 0,
@@ -322,7 +329,11 @@ export class Sim {
 
   placeForServe(): void {
     this.footwork = [new Footwork(), new Footwork()];
-    for (const p of this.players) { p.cut = 0; p.shuffling = false; }
+    this.committedServe = null;
+    for (const p of this.players) {
+      Object.assign(p, initialMotion());
+      p.cut = 0; p.shuffling = false;
+    }
     const side = boxSide(this.serveBox);
     const s = this.players[this.server];
     const r = this.players[other(this.server)];
@@ -370,7 +381,7 @@ export class Sim {
         this.advanceSwings();
         if (this.follower) break;
         this.deadTimer -= DT;
-        if (this.deadTimer <= 0) this.afterDead();
+        if (this.deadTimer <= 0) this.finishPointBreak();
         break;
       case 'interval':
         if (this.follower) break;
@@ -389,7 +400,7 @@ export class Sim {
     this.preServeTime += DT;
     const sv = this.server;
     const inp = inputs[sv];
-    if (this.boxChoice && inp.box && inp.box !== this.serveBox) {
+    if (this.boxChoice && inp.box && inp.box !== this.serveBox && this.players[sv].toss < 0) {
       this.serveBox = inp.box;
       this.flags.serveFrom = this.serveBox;
       this.placeForServe();
@@ -398,13 +409,25 @@ export class Sim {
     const s = this.players[sv];
     const side = boxSide(this.serveBox);
     this.ball.p = { x: s.x - side * 0.25, y: 1.05, z: s.z - 0.3 };
-    for (const i of [0, 1] as Idx[]) {
+    for (const i of playerIndices) {
+      if (this.puppet[i]) continue;
       this.players[i].aimX = inputs[i].aimX;
       this.players[i].aimY = inputs[i].aimY;
       this.players[i].ready = inputs[i].ready;
       this.players[i].aimTarget = inputs[i].target;
     }
-    if (inp.swing && this.preServeTime > 0.4 && !this.puppet[sv]) this.doServe(sv, inp);
+    if (this.puppet[sv]) return;
+    if (this.committedServe) {
+      s.toss = Math.min(1, s.toss + DT / tossSeconds(s.delivery));
+      if (s.toss >= 1 - 1e-8) this.doServe(sv, this.committedServe);
+    } else if (inp.swing && this.preServeTime > 0.4) {
+      // Release commits the shot. Discard further aim, box and movement inputs
+      // during the short toss so the launch still matches the preview.
+      this.committedServe = { ...inp, target: inp.target && clone(inp.target), shotVel: inp.shotVel && clone(inp.shotVel) };
+      s.toss = 0;
+      s.delivery = deliveryFor(inp.swing, inp.power);
+      s.vx = s.vz = 0;
+    }
   }
 
   private doServe(i: Idx, inp: Input): void {
@@ -416,12 +439,16 @@ export class Sim {
     else if (inp.target) v = serveVelocity(inp.swing ?? 'drive', p, inp.target, this.ball.heat, inp.power, this.serveBox);
     else v = makeServe(type, p, this.serveBox, inp.aimX, this.ball.heat);
     v = perturb(v, pl.sigma * 0.8, this.rng);
-    this.launchServe(i, p, v);
+    this.launchServe(i, p, v, inp.power ? 1 : 0.8);
   }
 
   /** The serve leaves the racket: the bookkeeping, whoever worked out the velocity. */
-  private launchServe(i: Idx, p: V3, v: V3): void {
+  private launchServe(i: Idx, p: V3, v: V3, quality = 0.8): void {
     const pl = this.players[i];
+    this.committedServe = null;
+    pl.toss = -1;
+    pl.ready = false;
+    this.players[other(i)].split = SPLIT_TIME;
     this.ball.p = p;
     this.ball.v = v;
     this.ball.resting = false;
@@ -442,7 +469,7 @@ export class Sim {
     pl.swingHit = true;
     pl.lastHitTime = this.time;
     this.events.push({ type: 'swing', player: i });
-    this.events.push({ type: 'hit', player: i, shot: 'serve', speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
+    this.events.push({ type: 'hit', player: i, shot: 'serve', delivery: pl.delivery, quality, speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
     // Rule 5.7.2: foot fault
     if (!footInBox(pl.x, pl.z, this.serveBox, pl.face)) {
       this.stats.faults[i]++;
@@ -459,15 +486,18 @@ export class Sim {
   private movePlayers(inputs: [Input, Input], serving: boolean): void {
     const blendSprint = 1 - Math.exp(-AGILITY * DT);
     const blendShuffle = 1 - Math.exp(-AGILITY * 2.6 * DT); // a shuffle answers at once
-    for (const i of [0, 1] as Idx[]) {
+    for (const i of playerIndices) {
       const pl = this.players[i];
       const inp = inputs[i];
       if (this.soloPractice && i === 1) continue;
+      advanceMotion(pl, DT);
+      const previousX = pl.vx, previousZ = pl.vz;
       const released = !inp.shuffle && pl.shuffling;
       pl.cut = Math.max(0, pl.cut - DT);
       pl.lungeCool = Math.max(0, pl.lungeCool - DT);
       pl.lungeBonus = Math.max(0, pl.lungeBonus - DT);
       if (this.puppet[i]) {
+        if (pl.toss >= 0) pl.toss = Math.min(1, pl.toss + DT / tossSeconds(pl.delivery));
         // moved on another computer: coast at the reported speed and ease onto the reported spot
         const n = this.net[i];
         if (n) {
@@ -477,6 +507,7 @@ export class Sim {
         }
         continue;
       }
+      if (serving && pl.toss >= 0) continue;
       pl.shuffling = inp.shuffle;
       if (pl.lunge) {
         pl.cut = 0;
@@ -514,8 +545,7 @@ export class Sim {
       pl.z += pl.vz * DT;
       const sp = Math.hypot(pl.vx, pl.vz);
 
-      // endurance lasts a whole game: sprinting costs, and only time on the T during a rally gives
-      // any back. Nothing is recovered between rallies.
+      // Movement recovery only applies on the T during live play.
       if (this.phase === 'live') {
         if (!inp.shuffle && !pl.lunge && sp > pl.speed * 0.56) pl.endurance -= ENDURANCE_DRAIN * DT * (sp / pl.speed);
         else if (distXZ(pl.x, pl.z, T_SPOT.x, T_SPOT.z) < T_RADIUS) pl.endurance += ENDURANCE_T_REGEN * DT;
@@ -551,8 +581,11 @@ export class Sim {
       if (pl.x > x1) { pl.x = x1; pl.vx = 0; }
       if (pl.z < z0) { pl.z = z0; pl.vz = 0; }
       if (pl.z > z1) { pl.z = z1; pl.vz = 0; }
+      if (!serving && this.phase === 'live' && brakePlant(pl, previousX, previousZ, DT)) {
+        this.events.push({ type: 'brake', player: i });
+      }
     }
-    if (this.phase === 'live') for (const i of [0, 1] as Idx[]) { const pl = this.players[i]; if (!this.puppet[i] && (pl.lunge || pl.lungeBonus > 0)) this.lungeSway(pl); }
+    if (this.phase === 'live') for (const i of playerIndices) { const pl = this.players[i]; if (!this.puppet[i] && (pl.lunge || pl.lungeBonus > 0)) this.lungeSway(pl); }
     // the players are solid: push them apart if they overlap
     if (this.soloPractice) return;
     const a = this.players[0];
@@ -573,12 +606,17 @@ export class Sim {
     }
   }
 
+  canStartLunge(i: Idx): boolean {
+    const pl = this.players[i];
+    return this.phase === 'live' && !pl.lunge && pl.lungeCool <= 0 && pl.endurance + 1e-9 >= LUNGE_COST && i !== this.lastHitter;
+  }
+
   /**
    * Where a lunge goes: a comfortable racket's length from the ball, beside its path and never
    * in it. Available whenever the ball can be played inside lunging range. Of the possible
    * spots it takes one the ball does not pass through on the way, reached in time if any is.
    */
-  lungeSpot(i: Idx): { x: number; z: number } | null {
+  lungeSpot(i: Idx, firstOnly = false): { x: number; z: number } | null {
     const pl = this.players[i];
     const S = trace(this.ball, this.flags, 1.3).samples;
     const SAFE = BODY_HIT_R + BALL_R + 0.1;
@@ -599,6 +637,8 @@ export class Sim {
         const x = clamp(s.p.x + dx * 0.75, -COURT.HW + PLAYER_R, COURT.HW - PLAYER_R);
         const z = clamp(s.p.z + dz * 0.75, 0.4, COURT.L - PLAYER_R);
         if (distXZ(x, z, s.p.x, s.p.z) < 0.5) continue; // squeezed against a wall: too close to the ball
+        // The floor indicator only needs to know if a legal destination exists.
+        if (firstOnly) return { x, z };
         const travel = distXZ(pl.x, pl.z, x, z);
         const arrive = travel / LUNGE_SPEED;
         // how near does the ball come to the body, during the dash and while waiting for it?
@@ -645,7 +685,7 @@ export class Sim {
     for (const pl of this.players) {
       if (pl.swingT >= 0) {
         pl.swingT += DT;
-        if (pl.swingT >= SWING_TOTAL) pl.swingT = -1;
+        if (pl.swingT >= SWING_TOTAL) { pl.swingT = -1; pl.intercept = undefined; }
       }
     }
   }
@@ -660,7 +700,7 @@ export class Sim {
     }
     this.movePlayers(inputs, false);
 
-    for (const i of [0, 1] as Idx[]) {
+    for (const i of playerIndices) {
       const pl = this.players[i];
       const inp = inputs[i];
       pl.aimX = inp.aimX;
@@ -673,11 +713,12 @@ export class Sim {
       }
       pl.ready = inp.ready;
       pl.aimTarget = inp.target;
-      if (inp.lunge && !pl.lunge && pl.lungeCool <= 0 && pl.endurance >= LUNGE_COST && i !== this.lastHitter) {
+      if (inp.lunge && this.canStartLunge(i)) {
         const spot = this.lungeSpot(i);
         if (spot) {
           pl.lunge = spot;
-          pl.endurance -= LUNGE_COST;
+          pl.lungeAngle = Math.atan2(spot.x - pl.x, pl.z - spot.z);
+          pl.endurance = Math.max(0, pl.endurance - LUNGE_COST);
           pl.lungeCool = 1.2;
           this.events.push({ type: 'lunge', player: i });
         }
@@ -692,6 +733,12 @@ export class Sim {
           this.resolveLet(i, this.assessInterference(i), true);
           return;
         }
+        // One short physics trace per stroke, including side/back wall and
+        // floor rebounds. The pose can prepare before the actual hit event.
+        const incoming = trace(this.ball, this.flags, SWING_END, null, DT).samples.find(q =>
+          q.t >= SWING_START && q.hittable && q.p.y <= REACH_MAX_Y &&
+          distXZ(pl.x + pl.vx * q.t, pl.z + pl.vz * q.t, q.p.x, q.p.z) <= REACH);
+        pl.intercept = incoming && { ...incoming.p, t: incoming.t };
         pl.swingT = 0;
         pl.swingShot = inp.swing;
         pl.swingAimX = inp.aimX;
@@ -712,7 +759,7 @@ export class Sim {
     }
 
     // racket meets ball
-    for (const i of [0, 1] as Idx[]) {
+    for (const i of playerIndices) {
       const pl = this.players[i];
       if (this.puppet[i]) continue;
       if (pl.swingT >= SWING_START && pl.swingT <= SWING_END && !pl.swingHit && this.canHit(i) && this.inReach(i)) {
@@ -722,7 +769,8 @@ export class Sim {
     this.advanceSwings();
 
     // ball flight
-    const contacts: Contact[] = [];
+    const contacts = this.contacts;
+    contacts.length = 0;
     stepBall(this.ball, DT, contacts);
     for (const c of contacts) {
       if (this.heldEnd) { this.events.push({ type: 'bounce', surface: c.surface, p: c.p, speed: c.speed, tin: false }); continue; }
@@ -751,7 +799,7 @@ export class Sim {
     // Rule 9: ball hitting a player
     const b = this.ball.p;
     if (b.y < PLAYER_H) {
-      for (const j of [0, 1] as Idx[]) {
+      for (const j of playerIndices) {
         if (this.selfIgnore && j === this.lastHitter && !this.flags.reachedFront) continue;
         const pl = this.players[j];
         if (distXZ(pl.x, pl.z, b.x, b.z) < BODY_HIT_R + BALL_R) {
@@ -827,13 +875,19 @@ export class Sim {
     const stance = pl.lungeBonus > 0 ? 0.45 : (pl.shuffling || pl.lunge) ? 1 : 1.5;
     const sigma = pl.sigma * stance * (1 + 3.2 * (1 - q) * (1 - q))
       + timing * (0.038 + 0.025 * (1 - q));
+    const quality = q * (1 - 0.65 * timing);
+    // Only the player simulating the contact awards stamina. Remote poses
+    // already carry the result, and a lunge can force quality to 1.
+    if (!pl.lunge && pl.lungeBonus <= 0 && quality >= PERFECT_CONTACT) {
+      pl.endurance = Math.min(pl.enduranceMax, pl.endurance + PERFECT_RECOVERY);
+    }
     pl.lungeBonus = 0;
     v = perturb(v, pl.swingBoast === 'attacking' ? sigma * 1.15 : sigma, this.rng);
-    this.launchHit(i, v, pl.swingShot);
+    this.launchHit(i, v, pl.swingShot, quality);
   }
 
   /** The ball leaves the racket: the bookkeeping, whoever worked out the velocity. */
-  private launchHit(i: Idx, v: V3, shot: ShotType): void {
+  private launchHit(i: Idx, v: V3, shot: ShotType, quality = 0.8, volley = this.flags.bounces === 0): void {
     const pl = this.players[i];
     const p = this.ball.p;
     this.heldEnd = null;
@@ -852,7 +906,8 @@ export class Sim {
     this.stats.shots++;
     pl.swingHit = true;
     pl.lastHitTime = this.time;
-    this.events.push({ type: 'hit', player: i, shot, speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
+    this.players[other(i)].split = SPLIT_TIME;
+    this.events.push({ type: 'hit', player: i, shot, volley, quality, speed: Math.hypot(v.x, v.y, v.z), p: clone(p), v: clone(v) });
   }
 
   // ------------------------------------------------------------------ online play
@@ -863,11 +918,22 @@ export class Sim {
     // a new swing or lunge over there should be heard here
     if (s.swingT >= 0 && pl.swingT < 0) this.events.push({ type: 'swing', player: i });
     if (s.lunging && !pl.lunge) this.events.push({ type: 'lunge', player: i });
+    if (s.brake > 0 && pl.brake <= 0) this.events.push({ type: 'brake', player: i });
+    if (s.stride !== undefined && Number.isFinite(s.stride)) pl.stride = clamp(s.stride, 0, 1);
+    if (Number.isFinite(s.breathPhase)) pl.breathPhase = s.breathPhase;
+    if (Number.isFinite(s.split)) pl.split = clamp(s.split, 0, SPLIT_TIME);
+    if (Number.isFinite(s.brake)) pl.brake = clamp(s.brake, 0, BRAKE_TIME);
+    if (Number.isFinite(s.brakeAngle)) pl.brakeAngle = s.brakeAngle;
+    if (Number.isFinite(s.lungeAngle)) pl.lungeAngle = s.lungeAngle;
+    pl.toss = Number.isFinite(s.toss) ? clamp(s.toss, -1, 1) : -1;
+    pl.delivery = s.delivery ?? 'standard';
     const n = this.net[i];
     // a big jump (sent to a service box) is taken at once; small differences are eased in
     if (!n || Math.hypot(s.x - pl.x, s.z - pl.z) > 1.5) { pl.x = s.x; pl.z = s.z; }
     this.net[i] = { x: s.x, z: s.z };
     pl.vx = s.vx; pl.vz = s.vz; pl.face = s.face;
+    const hint = s.intercept;
+    pl.intercept = hint && [hint.x, hint.y, hint.z, hint.t].every(Number.isFinite) ? hint : undefined;
     pl.swingT = s.swingT; pl.swingShot = s.swingShot;
     pl.shuffling = s.shuffling; pl.ready = s.ready; pl.aimTarget = s.target;
     pl.cut = Number.isFinite(s.cut) ? clamp(s.cut, 0, CUT_DURATION) : 0;
@@ -881,7 +947,7 @@ export class Sim {
    * Lag means the ball here is not exactly where they saw it, so this is generous: the hit
    * stands if the ball was playable and anywhere near that point in the last moments.
    */
-  claimHit(i: Idx, p: V3, v: V3, shot: ShotType): boolean {
+  claimHit(i: Idx, p: V3, v: V3, shot: ShotType, quality?: number, volley?: boolean): boolean {
     if (this.phase !== 'live' || i === this.lastHitter || !this.puppet[i]) return false;
     if (![p.x, p.y, p.z, v.x, v.y, v.z].every(Number.isFinite) || Math.hypot(v.x, v.y, v.z) > 80) return false;
     const pl = this.players[i];
@@ -896,15 +962,16 @@ export class Sim {
     if (!ok) return false;
     this.ball.p = clone(p);
     pl.swingHit = true;
-    this.launchHit(i, clone(v), shot);
+    this.launchHit(i, clone(v), shot, quality, volley);
     return true;
   }
 
   /** Host: the remote player served on their screen. */
-  claimServe(i: Idx, p: V3, v: V3): boolean {
+  claimServe(i: Idx, p: V3, v: V3, quality?: number, delivery?: Delivery): boolean {
     if (this.phase !== 'preServe' || this.server !== i || !this.puppet[i]) return false;
     if (![p.x, p.y, p.z, v.x, v.y, v.z].every(Number.isFinite) || Math.hypot(v.x, v.y, v.z) > 80) return false;
-    this.launchServe(i, clone(p), clone(v));
+    if (delivery) this.players[i].delivery = delivery;
+    this.launchServe(i, clone(p), clone(v), quality);
     return true;
   }
 
@@ -1127,7 +1194,7 @@ export class Sim {
     this.heldEnd = null;
     this.ballTrail.length = 0;
     this.phase = 'dead';
-    this.deadTimer = 1.9;
+    this.deadTimer = POINT_BREAK;
     this.stats.rallies++;
     this.stats.longestRally = Math.max(this.stats.longestRally, this.rallyShots);
     this.lastDecision = { call, rule, reason: detail };
@@ -1179,7 +1246,7 @@ export class Sim {
           this.tenAllCalled = true;
           calls.push('A player must win by 2 points');
         } else {
-          for (const p of [0, 1] as Idx[]) {
+          for (const p of playerIndices) {
             if (gameWon(sc[p] + 1, sc[other(p)])) {
               calls.push(this.games[p] === Math.ceil(this.bestOf / 2) - 1 ? 'Match ball' : 'Game ball');
               break;
@@ -1191,7 +1258,10 @@ export class Sim {
     this.events.push({ type: 'rallyEnd', winner, calls, detail, rule });
   }
 
-  private afterDead(): void {
+  /** A solo replay can take the place of the usual pause after scoring. */
+  finishPointBreak(): void {
+    if (this.phase !== 'dead' || this.follower) return;
+    this.deadTimer = 0;
     if (this.pending === 'match') {
       this.phase = 'matchOver';
       this.ballVisible = false;

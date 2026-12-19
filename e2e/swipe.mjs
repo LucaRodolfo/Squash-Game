@@ -17,6 +17,7 @@ try {
   await page.selectOption('#scr-setup .aim-mode', 'swipe');
   await page.evaluate(() => {
     const game = window.__squash;
+    game.set('courtIntro', false);
     game.set('voice', false);
     game.set('volume', 0);
     game.set('autoMove', true);

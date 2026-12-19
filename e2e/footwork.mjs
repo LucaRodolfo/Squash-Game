@@ -42,6 +42,7 @@ try {
     await page.waitForTimeout(150);
     const player = (await state()).players[0];
     assert.ok(player.cut > 0 && !player.shuffling);
+    assert.ok(await page.locator('#tag0.boosting').count(), 'missing boost accent');
     await page.evaluate(({x,z}) => {
       window.__squash.setTimeScale(0);
       window.__squash.camera({ pos: [x, 1.1, z - 2.8], look: [x, 0.95, z] });
@@ -52,6 +53,7 @@ try {
     await page.evaluate(() => { window.__squash.camera(null); window.__squash.setTimeScale(1); });
     await page.waitForTimeout(350);
     assert.equal((await state()).players[0].cut, 0);
+    assert.equal(await page.locator('#tag0.boosting').count(), 0);
   }
   console.log('Both characters completed a timed change of direction.');
 } finally {

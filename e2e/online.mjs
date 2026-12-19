@@ -34,7 +34,7 @@ try {
   const open = async (who, address) => {
     // a context each: two people do not share saved settings
     const page = await (await browser.newContext({ viewport: { width: 1000, height: 640 } })).newPage();
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(`${who}: ${m.text()}`); });
+    page.on('console', (m) => { if (m.type() === 'error' || (m.type() === 'warning' && /bone|skin|skeleton|animation/i.test(m.text()))) errors.push(`${who}: ${m.text()}`); });
     page.on('pageerror', (e) => errors.push(`${who}: pageerror ${String(e)}`));
     await page.goto(address, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.__squash && window.__squash.ready && window.__squash.state().model !== 'loading', null, { timeout: 30000 });
@@ -55,6 +55,7 @@ try {
   check('host gets a 4-letter code and an invite link', shown.code === code && shown.link === `${url}?room=${code}`, JSON.stringify(shown));
   check('host cannot start alone', shown.start === true);
   await A.uncheck('#room-prediction');
+  await A.click('#room-courts [data-court=court_rooftop]');
   await A.screenshot({ path: path.join(shots, '80-online-room-host.png') });
 
   // a wrong code is refused, politely
@@ -70,6 +71,14 @@ try {
   await B.goto(`${url}?room=${code}&lag=${LAG}`, { waitUntil: 'domcontentloaded' });
   await B.waitForFunction(() => window.__squash && window.__squash.ready && window.__squash.online()?.role === 'guest' && window.__squash.state().screen === 'room', null, { timeout: 15000 });
   check('the invite link joins the room', true);
+  const waitCourt = id => B.waitForFunction(value =>
+    document.querySelector('#room-courts .sel')?.dataset.court === value, id, {timeout: 3000});
+  await waitCourt('court_rooftop');
+  check('guest sees the host court but cannot change it', await B.isDisabled('#room-courts [data-court=court_rooftop]'));
+  for (const id of ['court_club', 'court_pro_glass', 'court_meadow']) {
+    await A.click('#room-courts [data-court=' + id + ']');
+    await waitCourt(id);
+  }
   const waitPrediction = enabled => B.waitForFunction(value => document.querySelector('#room-prediction').checked === value, enabled, {timeout: 3000});
   await waitPrediction(false);
   check('guest sees the host preference and cannot override it', await B.isDisabled('#room-prediction'));
@@ -77,6 +86,8 @@ try {
   await waitPrediction(true);
   await A.uncheck('#room-prediction');
   await waitPrediction(false);
+  check('default characters are distinct', await A.locator('#scr-room [data-character].sel').getAttribute('data-character') === 'male' &&
+    await B.locator('#scr-room [data-character].sel').getAttribute('data-character') === 'female');
   await B.click('#scr-room [data-character="female"]');
   check('the room code leaves the address bar', !/room=/.test(B.url()) && /lag=/.test(B.url()), B.url());
   await B.evaluate(() => { window.__squash.set('voice', false); window.__squash.set('volume', 0); });
@@ -92,12 +103,22 @@ try {
   await C.close();
 
   // ---- the match
+  for (const client of [A, B]) await client.evaluate(() => window.__squash.set('courtIntro', true));
   await A.locator('[data-act="start-online"]').click();
   await B.waitForFunction(() => window.__squash.state().mode === 'playing' && window.__squash.state().phase !== 'none', null, { timeout: 10000 });
+  await A.keyboard.press('Space');
+  await A.waitForTimeout(180);
+  check('skipping on the host waits for the guest', (await st(A)).intro === 1 && (await st(A)).time === 0 && (await st(B)).time === 0);
+  await B.keyboard.press('Space');
+  for (const client of [A, B]) {
+    await client.waitForFunction(() => window.__squash.state().intro === null, null, { timeout: 2000 });
+  }
   let a = await st(A), b = await st(B);
   for (const client of [A, B]) {
     const tags = await client.locator('.player-tag span').allTextContents();
     const names = await client.locator('#board .name').allTextContents();
+    const serving = await client.locator('#board .serving .name').allTextContents();
+    check('serve badge follows the server', serving.length === 1 && serving[0] === names[a.server], serving.join());
     check('online tags match scoreboard order', tags.length === 2 && tags[0] === 'AlexandraSmith' && tags[1] && tags.join('|') === names.join('|'), tags.join(', '));
   }
   check('both clients show the guest character', [a, b].every(s => s.players[1].female && !s.players[0].female));
@@ -110,6 +131,7 @@ try {
       return s.phase === 'live' && s.trail > 0;
     }, null, {timeout: 10000});
     const state = await st(client);
+    check('both clients render Open Meadow', await client.evaluate(() => window.__squash.renderInfo().court === 'court_meadow'));
     check('shared prediction is off while the ball tracer draws', state.path === 0 && state.trail > 0);
     check('match setting is locked without changing solo preference', await client.isDisabled('#set-prediction') && !(await client.isChecked('#set-prediction')) && state.settings.prediction);
   }
@@ -123,7 +145,7 @@ try {
 
   // watch the two screens against each other while they play
   let worstBall = 0, worstGuestOnHost = 0, worstHostOnGuest = 0, samples = 0, liveSamples = 0, disagree = 0;
-  const gaps = [], pgaps = [];
+  const gaps = [], pgaps = [], strides = [];
   const until = Date.now() + SECONDS * 1000;
   let sittingOut = false;
   while (Date.now() < until) {
@@ -142,6 +164,10 @@ try {
     if (a.score[0] !== b.score[0] || a.score[1] !== b.score[1]) disagree++;
     if (a.phase === 'live' && b.phase === 'live') {
       liveSamples++;
+      for (const i of [0, 1]) {
+        const phase = Math.abs(a.players[i].stride - b.players[i].stride);
+        if (a.players[i].speed > 0.5) strides.push(Math.min(phase, 1 - phase));
+      }
       // (between rallies the players are stood in their places for the serve, a jump the other screen sees a moment later)
       const g1 = Math.hypot(a.players[1].x - b.players[1].x, a.players[1].z - b.players[1].z);
       const g0 = Math.hypot(a.players[0].x - b.players[0].x, a.players[0].z - b.players[0].z);
@@ -165,6 +191,9 @@ try {
   pgaps.sort((x, y) => x - y);
   const pmedian = pgaps.length ? pgaps[Math.floor(pgaps.length / 2)] : -1;
   note('player gap between screens', `median ${pmedian.toFixed(2)}m; worst: guest seen by host ${worstGuestOnHost.toFixed(2)}m, host seen by guest ${worstHostOnGuest.toFixed(2)}m`);
+  strides.sort((a, b) => a - b);
+  const phase = strides[Math.floor(strides.length / 2)];
+  check('remote gait phase stays within a quarter stride at median', phase >= 0 && phase < 0.25, String(phase));
   check('rallies were played', liveSamples > 20 && a.online.claims >= 3, `live samples ${liveSamples}, guest hits claimed ${a.online.claims}`);
   check('points were scored', a.score[0] + a.score[1] + a.games[0] + a.games[1] > 0 || a.history.length > 0, `${a.score}`);
   check('both screens agree on the score at the end', a.score[0] === b.score[0] && a.score[1] === b.score[1] && a.games[0] === b.games[0] && a.games[1] === b.games[1], `host ${a.score}/${a.games} guest ${b.score}/${b.games}`);
@@ -201,6 +230,7 @@ try {
 
   // ---- offline still works afterwards, and a fresh room can be made
   await A.evaluate(() => window.__squash.start('medium', 3));
+  await A.keyboard.press('Space');
   await A.waitForTimeout(1500);
   a = await st(A);
   const t1 = a.time;

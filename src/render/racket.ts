@@ -80,8 +80,8 @@ function stringBed(): THREE.Mesh {
     const x = 256 + (i - 6.5) * 35;
     ctx.moveTo(x, 0); ctx.lineTo(x, 768);
   }
-  for (let i = 0; i < 20; i++) {
-    const y = 384 + (i - 9.5) * 37;
+  for (let i = 0; i < 18; i++) {
+    const y = 384 + (i - 8.5) * 41;
     ctx.moveTo(0, y); ctx.lineTo(512, y);
   }
   ctx.stroke();
@@ -100,7 +100,10 @@ function stringBed(): THREE.Mesh {
 }
 
 let template: THREE.Group | undefined;
-export function buildRacket(): THREE.Group {
+export function buildRacket(model?: THREE.Group): THREE.Group {
+  // The FBX conversion bakes the fitted bed as a child of the frame.
+  // Clones share geometry and materials. Retain the built-in fallback for offline load failures.
+  if (model) return model.clone();
   if (!template) {
     template = new THREE.Group();
     template.name = 'Squash racket';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Contact, stepBall } from '../src/sim/ball';
-import { COURT, DT, LUNGE_DIST, REACH } from '../src/sim/constants';
+import { COURT, DT, LUNGE_DIST, LUNGE_COST, PERFECT_RECOVERY, REACH } from '../src/sim/constants';
 import { judgeContact, newFlags, trace } from '../src/sim/rules';
 import { DRIVE_DEPTH, POWER_SERVE, SERVE_AIM_Y, SERVE_MAX_SPEED, aimAtPoint, makeServe, serveContact, aimPointFrom, serveIsGood, serveVelocity, shotToTarget, serveToTarget, yawTo } from '../src/sim/shots';
 import { ENDURANCE_T_REGEN, Idx, Input, Sim, T_SPOT, emptyInput } from '../src/sim/sim';
@@ -278,6 +278,37 @@ describe('movement, endurance, shuffle and lunge', () => {
     move(s, 1.5, () => {});
     expect(Math.abs(s.players[0].face)).toBeLessThan(0.2); // facing the front wall again
   });
+  it('needs a full segment and charges exactly one on a successful dash', () => {
+    const s = liveSim();
+    s.ball.p = { x: 0, y: 0.8, z: 6 };
+    const p = s.players[0];
+    p.x = -1.5; p.z = 6.3;
+    p.endurance = LUNGE_COST - 0.001;
+    const a = idle(); a[0].lunge = true;
+    s.step(a);
+    expect(p.lunge).toBeNull();
+    p.endurance = 0.6 - 2 * LUNGE_COST;
+    s.step(a);
+    expect(p.lunge).not.toBeNull();
+    expect(p.endurance).toBeCloseTo(0);
+  });
+
+  it.each([
+    [0.75, 0, 0.4, 0.4 + PERFECT_RECOVERY],
+    [0.75, 0, 0.99, 1],
+    [0.75, 0.5, 0.4, 0.4],
+    [0.15, 0, 0.4, 0.4],
+  ])('rewards clean unassisted contact at distance %s with lunge bonus %s and stamina %s', (d, bonus, start, expected) => {
+    const s = liveSim(), p = s.players[0];
+    s.ball.p = { x: p.x + d, y: 1, z: p.z };
+    p.endurance = start;
+    p.lungeBonus = bonus;
+    p.swingT = 0.07;
+    s.step(idle());
+    expect(p.swingHit).toBe(true);
+    expect(p.endurance).toBeCloseTo(expected);
+  });
+
   it('a lunge dashes to the perfect position when the ball is within lunging distance', () => {
     const s = liveSim();
     s.ball.p = { x: 0, y: 0.8, z: 6 }; s.ball.v = { x: 0, y: 1.5, z: 0.3 };
@@ -285,7 +316,7 @@ describe('movement, endurance, shuffle and lunge', () => {
     const e0 = s.players[0].endurance;
     const a = idle(); a[0].lunge = true; s.step(a);
     expect(s.players[0].lunge).not.toBeNull();
-    expect(s.players[0].endurance).toBeLessThan(e0);
+    expect(s.players[0].endurance).toBeCloseTo(e0 - LUNGE_COST);
     move(s, 0.25, () => {});
     const d = Math.hypot(s.players[0].x - s.ball.p.x, s.players[0].z - s.ball.p.z);
     expect(d).toBeGreaterThan(0.5);
@@ -638,6 +669,8 @@ describe('power serve', () => {
         const coarse = predict(1 / 120);
         const a = idle(); a[0].swing = 'drive'; a[0].target = target; a[0].power = power;
         s.step(a);
+        for (let i = 0; i < 120 && s.phase === 'preServe'; i++) s.step(idle());
+        expect(s.phase).toBe('live');
         s.drainEvents();
         // follow the real ball for a second and a half; the preview must stay on top of it
         let worst = 0, worstCoarse = 0;

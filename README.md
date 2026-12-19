@@ -17,6 +17,25 @@ npm run play     # launch the existing build
 
 Requires Node.js 20 or newer.
 
+## Graphics and performance
+
+Choose **Settings → Graphics preset** from the main menu or pause screen. Changes apply immediately and are saved on this device. The game starts on Balanced. Every tier keeps stepped shading, cool shadows and rim lighting.
+
+| Preset | Resolution | Shadows | Reflections and atmosphere | Motion and effects |
+| --- | --- | --- | --- | --- |
+| Performance | Adaptive 0.65–1× | 512² basic, players and ball | Off | Locked camera, 8 trail points, simple impacts |
+| Balanced | Adaptive 0.75–1.5× | 1024² PCF, primary court | 256-wide baked studio map, 64 motes | 32 trail points, swing arcs, impact shake and gentle FOV kick |
+| Cinematic | Up to 2×, optional adaptive down to 0.85× | 2048² PCF, arena | 1024-wide studio map, floor sheen, 240 motes | Full shots, camera sway, 2× MSAA and vignette |
+| +Ultra · Desktop | Native or 1.25× native | 4096² PCF, arena and contact shading | 768² live floor reflection, sharper glass, 560 motes, four shafts | 72 trail points, layered arcs, scuffs, shockwaves, refined cel edges, 4× MSAA, bloom and rail colour split |
+
+The first three tiers use display pixel ratio within their limits. +Ultra requires floating-point render targets for live reflections and HDR glow. Three.js r187 uses PCF in place of the retired PCFSoft filter. Reduced motion and camera preferences still apply.
+
+**Show Performance Stats** reports frame cadence, interval in milliseconds, calls and triangles across render passes, and drawing-buffer pixels per CSS pixel. Use the same court and resolution for comparisons. Frame intervals include display pacing and are not GPU timer queries.
+
+After building, run `node e2e/graphics.mjs` for Edge or Chromium. In PowerShell, set `$env:SQUASH_BENCH_DESKTOP='1'` first for Electron. The benchmark exercises pause settings, checks resource counts on returning to Balanced, then samples 300 animation frames of +Ultra autoplay. Run `node e2e/courts.mjs` to check repeated venue changes and 1v1 selection.
+
+After a Blender export, `node tools/web-courts.mjs` repacks embedded PNGs as quality-94 WebP when smaller, saving original GLBs under the system temporary directory. `node tools/bake-studio.mjs` regenerates the three prefiltered reflection levels offline.
+
 ## Play in a browser / host it as a website
 
 The same build is a plain static website: no server code. `npm run build` writes it to `dist/`, and
@@ -188,7 +207,9 @@ a low drive, or one from deep in the court, is still hit flat out. Drops, lobs a
 a side or back wall are not changed. The mouse is captured while a rally is on, so the cursor cannot leave the window.
 
 **Serve.** Every serve uses precision aiming, starting at the centre of the front wall from either box.
-Hold left click to aim and release to serve. Hold `Q` for a short serve or `E` for a lob.
+Hold left click to aim. Hold `Q` for a short serve or `E` for a lob.
+Release to lock aim and power and start the toss. Contact comes 375 ms later
+for standard, short and power serves, or 250 ms later for an underarm lob.
 Your selected aiming mode returns during the rally. A normal serve is struck overhead (2.6 m)
 and the ball is hit at up to 137 km/h to die around the back of the service
 box. Aim higher and it is hit more softly. A lob serve (`E`) is struck underarm and goes up. The computer
@@ -210,10 +231,10 @@ player's solo preference unchanged. The tracer behind the ball and the bounce ma
   costs accuracy. Full accuracy removes stat-based error. Swipe timing still matters.
 - **Endurance against speed:** faster legs (4.0 to 6.4 m/s sprint) mean a smaller endurance bar.
 
-**Endurance.** The bar under each player's label lasts a whole game and is refilled only when
-a new game starts. Sprinting drains it; nothing comes back between rallies. The only way to win
-some back is to stand or shuffle on the T during a rally. A tired player slows to about 62% of
-top speed. Opponents have endurance too.
+**Endurance.** Each full segment under your name pays for one lunge. The default build
+holds five segments. Sprinting drains stamina. Recover by resting or shuffling on the T
+during a rally. A perfect rally shot without lunge assistance restores a quarter segment.
+Stamina carries over between points and refills at the start of a game.
 
 **Timed direction change.** During a rally, hold `Shift` and `A` to shuffle left.
 Release `Shift` and switch from `A` to `D` to sprint right with a boost. On a controller,
@@ -239,7 +260,7 @@ releasing the button hits. `Q` or `E` held when the hit happens still make it a 
 
 **Lunge.** Works whenever the ball can be played inside the faint outer ring, which is 50% beyond
 your normal reach. It is a committed dash to a hitting spot beside the ball's path, and a player
-who has lunged sways off the ball's line rather than be hit by it. It costs a chunk of endurance, has a
+who has lunged sways off the ball's line rather than be hit by it. It costs one stamina segment, has a
 short cooldown, lines the aimpoint up for a rail the same way, and makes the next shot more
 accurate.
 
@@ -254,21 +275,19 @@ Opponents: Riley (club beginner), Morgan (league player), Casey (tour profession
 ## Look and player model
 
 Choose Male or Female in match setup or in an online room. The game remembers your choice.
-Both models use the same gameplay stats, reach and collision rules. Each uses its own
-walking and running clips. The second player wears a red kit.
+Both models use the same gameplay stats, reach and collision rules. P1 wears blue and P2 wears red.
+The shared 52-bone rig layers planted footwork and lunges under the racket swing.
+The hands adjust to the toss, impact, movement and celebrations. Both players use
+the same animation code in local matches, online play and replays.
 
-The renderer synchronizes stride phase across clips and adjusts the torso to acceleration.
-During shuffles it places the feet along the travel direction while the shoulders face
-the front wall. Lunges extend toward the hitting position.
+Press **F9** after loading outside online play, then **Tab** to compare 41 animations
+on both models. Cycle with **F9** or **Shift+F9**. Use **S** for 1× or 0.25× playback,
+**Space** to pause, **.** to step a frame and **C** to stop at contact. **G** follows
+the grip, **M** changes sides where applicable, **R** restarts, the arrow keys orbit
+and **Esc** exits. **Tab** returns to the nine static checks, where **B** compares
+the bind pose. See the [rig audit and animation list](docs/character-rigs.md) for
+joint names, bend axes, grip calibration and the full preview order.
 
-- **Animation:** Walking and Running are crossfaded by movement speed (played backwards when
-  back-pedalling). The file has no idle or swing clips, so the ready stance, racket swing,
-  lunge and head turn are posed on the bones in code (`src/render/modelAvatar.ts`). The racket
-  is attached to the right-hand bone. The standing pose is the ready position: racket up in
-  front, elbow bent, wrist cocked so the racket head stands above the hand; the wrist
-  straightens through a swing. A ball above head height (the serve) is hit with an overhead
-  swing. The pose dials are in `POSE` at the top of that file; `node e2e/pose.mjs` takes
-  screenshots of it in an off-screen window.
 - **Cel shader:** `src/render/cel.ts`. Every dial is in the `CEL` object at the top: band
   thresholds, shadow tint and strength, rim colour, power, threshold and strength. Court colours,
   light strengths and ball-trail colours are in `LOOK` just below it.
@@ -373,8 +392,11 @@ src/sim/        the game itself: no rendering, deterministic, fixed 240 Hz step
 src/render/     Three.js court, players, ball, camera
   cel.ts        the cel shader and the CEL / LOOK style settings
   modelAvatar.ts  the rigged player model: loading, clip blending, procedural poses, racket
+  rigMap.ts     anatomical keys for both skeletons
+  characterRig.ts  bind transforms, bend axes, fingers and palm socket
+  rigPreview.ts  F9 pose comparison
   avatar.ts     simple fallback figures
-public/models/  player_model_blue.glb and player_model_blue_female.glb
+public/models/  runtime .web.glb characters and original gait donors
 src/audio.ts    synthesised sound and spoken calls
 src/ui.ts       menus and HUD
 src/main.ts     input and the game loop
@@ -400,10 +422,11 @@ load, a 1280×720 automated match and a half-second pause in a headless browser.
 Pass a second argument pointing to an older build directory for comparisons.
 Check the reported resolution scale when comparing frame times across machines.
 
-When replacing a character GLB, run `node tools/web-models.mjs` and include both
-generated `.web.glb` files in the release. The browser copies use a WebP colour
-map and omit the extra maps the cel shader ignores. The desktop game and the
-browser fallback use the original GLBs. Both scripts use Edge or Playwright Chromium.
+Run `node tools/web-models.mjs` with Node 22.18+ and Edge or Playwright Chromium to
+regenerate the two `.web.glb` files used on desktop and web. Keep the artist exports
+in `Models With Fingers/` and the original GLBs in `public/models/` for gait transfer.
+The generated skins use only the WebP colour map. Run `node e2e/animation.mjs` to
+check grounding, bend directions, grip, stroke contact and celebrations.
 
 ## Feedback inbox
 

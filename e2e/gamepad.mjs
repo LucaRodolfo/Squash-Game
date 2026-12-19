@@ -76,6 +76,12 @@ check('A starts the match', s.mode === 'playing' && s.screen === null, `${s.mode
 check('starting with A did not lunge', s.lock.wantLunge === false && !s.players[0].lunging);
 check('no pause from a refused pointer lock', s.pauseReasons.length === 0, s.pauseReasons.join(','));
 
+check('the intro holds the serve clock', s.intro !== null && s.time === 0);
+await tap('a');
+s = await state();
+check('A skips the intro without lunging', s.intro === null && !s.players[0].lunging && !s.lock.wantLunge);
+await page.evaluate(() => window.__squash.set('courtIntro', false));
+
 // ---- pause
 await tap('menu');
 check('Menu pauses', (await state()).mode === 'paused');
@@ -110,7 +116,10 @@ await sleep(600);
   await axes([0, 0, 0.6, -0.6]); await sleep(140);
   s = await state();
   check('right stick steers the serve', s.aim.holding && s.aim.yaw > y0 && s.aim.h > h0);
-  await axes([0, 0, 0, 0]); await sleep(150);
+  await axes([0, 0, 0, 0]);
+  await page.waitForFunction(() => window.__squash.state().players[0].toss >= 0, null, { timeout: 2000 });
+  check('stick release commits the serve toss', !(await state()).aim.holding);
+  await page.waitForFunction(() => window.__squash.state().phase === 'live', null, { timeout: 2000 });
   s = await state();
   check('stick release serves while RT is held', s.aim.holding === false && s.phase !== 'preServe', s.phase);
   await up('rt'); await sleep(100);

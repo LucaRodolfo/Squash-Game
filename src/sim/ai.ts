@@ -101,6 +101,8 @@ export class AIController {
     // Rule 5.6: do not serve before the receiver is ready
     const r = sim.players[this.idx === 0 ? 1 : 0];
     const receiverReady = Math.hypot(r.vx, r.vz) < 1.5 || sim.preServeTime > 5;
+    if (sim.players[this.idx].toss >= 0) return inp;
+    inp.ready = sim.preServeTime >= this.serveAt - 0.42;
     if (sim.preServeTime >= this.serveAt && receiverReady) {
       const roll = this.rng.next();
       inp.swing = roll < 0.45 ? 'lob' : roll < 0.8 ? 'drop' : 'drive';
@@ -232,6 +234,7 @@ export class AIController {
       this.moveTo(sim, inp, T_SPOT.x, T_SPOT.z);
       return;
     }
+    inp.ready = me.swingT < 0 && this.plan.t - sim.time < 0.36;
     this.moveTo(sim, inp, this.plan.x, this.plan.z);
     const toSpot = distXZ(me.x, me.z, this.plan.x, this.plan.z);
     if (toSpot < 0.5) inp.shuffle = true;

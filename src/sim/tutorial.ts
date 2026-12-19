@@ -19,7 +19,7 @@ export const lessons: Lesson[] = [
   { id: 'run', title: 'Find your feet', tip: 'You are P1. Move with {move}. {forward} to sprint. Watch the stamina bar under your name. It refills at the start of each game.' },
   { id: 'shuffle', title: 'Save stamina', tip: 'Hold {shuffle} and {left} to shuffle left. Shuffling saves stamina. Keep holding {shuffle} through contact for better accuracy.' },
   { id: 'cut', title: 'Push off', tip: 'Shuffle with {shuffle} + {left}. Release both and quickly {right}. Gold sparks at your feet mean you got the speed boost.' },
-  { id: 'recover', title: 'Recover on the T', tip: 'Move into the gold circle and stop for a second. Rest or shuffle here during rallies to regain stamina. Tired players run slower.' },
+  { id: 'recover', title: 'Recover on the T', tip: 'Move into the gold circle and stop for a second. Rest or shuffle here to regain stamina. A perfect rally shot without a lunge restores a quarter segment.' },
   { id: 'straight', title: 'Straight volley', padTip: 'Hold {aim} for a feed. Leave the right stick centred. Release {aim} on green to volley straight. Pull {aim} again for each shot.', tip: 'Hold {aim} for a feed. Keep the {pointer} still. Release when the ring turns green to hit before the bounce. That’s a volley.', shot: 'drive', lane: 0 },
   { id: 'bounce', title: 'Move to the ball', padTip: 'Hold {aim} and step right with the left stick. Keep the right stick centred and release {aim} on green after one bounce.', tip: 'Hold {aim}. As the feed starts, take a step right using {stepRight}. Release on green after one bounce. A second bounce loses the point.', shot: 'drive', lane: 0 },
   { id: 'left', title: 'Left rail', padTip: 'Hold {aim} and tilt the right stick left. Keep it tilted until the ring turns green, then let the stick spring back to swing.', tip: 'Hold {aim} and {swipe} left. The green arrow picks your lane. Release on green to send the ball down the left wall.', shot: 'drive', lane: -1 },
@@ -32,7 +32,7 @@ export const lessons: Lesson[] = [
   { id: 'bank', title: 'Standard boast', padTip: 'Hold {aim}, tap {boast} for orange arrows, then tilt the right stick left. Release the stick on green to hit the left wall first.', tip: 'Hold right click to ready a boast. Swipe left and release right click on green to hit the left wall first. No swipe picks the nearer wall.', shot: 'boast', lane: -1, boast: 'standard' },
   { id: 'defend', title: 'Defensive boast', padTip: 'Hold {aim}, tap {boast} and tilt the right stick up. Release the stick on green for a high boast off the nearer wall.', tip: 'Hold right click and swipe up. Release right click on green for a high boast off the nearer wall. Use the extra time to recover.', shot: 'boast', lane: 0, boast: 'defensive' },
   { id: 'attack', title: 'Attacking boast', padTip: 'Hold {aim}, tap {boast} and tilt the right stick down-right. Release the stick on green for a low boast off the right wall.', tip: 'Hold right click and swipe down-right. Release right click on green to bank low off the right wall. Time it carefully to clear the tin.', shot: 'boast', lane: 1, boast: 'attacking' },
-  { id: 'lunge', title: 'Reach a wide ball', tip: 'Tap {action} to lunge. Let go to hit automatically. Lunges cost stamina and avoid the shuffle penalty. Your accuracy still matters.' },
+  { id: 'lunge', title: 'Reach a wide ball', tip: 'Tap {action} to lunge. Let go to hit automatically. A lunge costs one full segment and avoids the shuffle penalty. Your accuracy still matters.' },
   { id: 'precision', title: 'Precision drive', padTip: 'Hold {aim}. Tilt the right stick to steer above the tin. Ease the stick back to slow the target. Release the stick on green to hit.', tip: 'Hold {aim} and move the {pointer} to steer the target. Aim above the low red tin and below the top line. Release on green.', shot: 'drive' },
   { id: 'soft', title: 'Precision drop', padTip: 'Hold {aim}, tap {drop} and steer the right stick just above the tin. Release the stick on green for a soft return.', tip: 'Hold {aim} and aim a little above the lowest red line. Hold {drop} as you release on green for a soft return.', shot: 'drop' },
   { id: 'lift', title: 'Precision lob', padTip: 'Hold {aim}, tap {lob} and tilt the right stick up to aim below the top line. Release the stick on green.', tip: 'Hold {aim} and aim high on the front wall, below the top line. Hold {lob} as you release on green.', shot: 'lob' },
@@ -153,7 +153,9 @@ export class Tutorial {
       if (e.type === 'lunge') this.lunged = true;
       if (e.type === 'hit' && e.player === 0) {
         this.hit = true;
-        if (this.lesson.serve) this.correct = h.swing === this.lesson.shot && (id !== 'power' || h.power);
+        if (this.lesson.serve) this.correct = id === 'power' ? e.delivery === 'power'
+          : id === 'short' ? e.delivery === 'short' : id === 'high' ? e.delivery === 'lob'
+          : e.delivery === 'standard' || e.delivery === 'power';
         else if (id === 'lunge') this.correct = this.lunged;
         else if (id === 'boast') this.correct = true;
         else this.correct = p.swingBoast === this.lesson.boast && e.shot === this.lesson.shot && (!this.swipe ||

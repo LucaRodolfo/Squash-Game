@@ -33,7 +33,17 @@ try {
   const badRequests = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push('pageerror: ' + String(e)));
-  page.on('requestfailed', (r) => badRequests.push(r.url() + ' ' + (r.failure()?.errorText ?? '')));
+  const streamed = new WeakSet();
+  page.on('response', response => {
+    if (response.status() === 206 && response.headers()['content-type']?.startsWith('audio/mpeg'))
+      streamed.add(response.request());
+  });
+  page.on('requestfailed', r => {
+    const message = r.failure()?.errorText ?? '';
+    // Reloading the page below can cancel a successful, still-streaming MP3 range.
+    if (message === 'net::ERR_ABORTED' && streamed.has(r)) return;
+    badRequests.push(r.url() + ' ' + message);
+  });
   page.on('response', (r) => { if (r.status() >= 400) badRequests.push(r.url() + ' ' + r.status()); });
   const state = () => page.evaluate(() => window.__squash.state());
   const sleep = (ms) => page.waitForTimeout(ms);
@@ -69,7 +79,7 @@ try {
   check('fullscreen setting starts off', s.settings.fullscreen === false);
   check('every asset path is relative', await page.evaluate(() => [...document.querySelectorAll('script[src],link[href]')].every((e) => { const v = e.getAttribute('src') ?? e.getAttribute('href'); return v.startsWith('./') || v.startsWith('data:'); })));
   check('title comes before the menu', (await state()).screen === 'title');
-  check('title shows the current version', await page.textContent('#version') === 'Version: ' + JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version);
+  check('title shows the current version', await page.textContent('#version') === 'Version: ' + JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version + ' — Audio & Visuals Update');
   const checkVersion = async () => {
     const label = await page.locator('#version').boundingBox();
     const start = await page.locator('#scr-title button').boundingBox();
@@ -120,6 +130,7 @@ try {
   await sleep(200);
   s = await state();
   check('sound is running after a click', s.soundRunning === true);
+  await page.evaluate(() => window.__squash.set('courtIntro', false));
   await page.click('#scr-menu [data-go="setup"]');
   await page.click('#scr-setup [data-character="female"]');
   check('female character selected', (await state()).settings.female === true);
