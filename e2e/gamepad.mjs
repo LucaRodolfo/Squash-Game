@@ -54,7 +54,9 @@ check('B goes back', (await state()).screen === 'menu');
 await tap('down'); await tap('down'); await tap('down'); await tap('a');
 check('A opens the Dev Log', (await state()).screen === 'devlog');
 check('latest release matches the title screen', await page.evaluate(() =>
-  document.querySelector('#scr-devlog h3').firstChild.textContent === document.querySelector('#version').textContent.replace(':', '')));
+  document.querySelector('#scr-devlog h3').firstChild.textContent === document.querySelector('#desktop-version').textContent));
+check('web release matches its title label', await page.evaluate(() =>
+  document.querySelectorAll('#scr-devlog h3')[1].firstChild.textContent === document.querySelector('#version').textContent.replace(':', '')));
 await tap('b');
 // a slider moves with left/right
 await tap('down'); await tap('down'); await tap('down'); await tap('down'); await tap('a');

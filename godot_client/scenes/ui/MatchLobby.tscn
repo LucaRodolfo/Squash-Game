@@ -1,0 +1,29 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/MatchLobby.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/ui/LobbyStage.gd" id="2"]
+
+[node name="MatchLobby" type="Control"]
+process_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("1")
+
+[node name="Stage" type="Node" parent="."]
+
+[node name="Venue" type="SubViewport" parent="Stage"]
+own_world_3d = true
+render_target_update_mode = 4
+msaa_3d = 2
+script = ExtResource("2")
+
+[node name="World" type="WorldEnvironment" parent="Stage/Venue"]
+[node name="Key" type="DirectionalLight3D" parent="Stage/Venue"]
+[node name="Spot" type="SpotLight3D" parent="Stage/Venue"]
+[node name="Camera" type="Camera3D" parent="Stage/Venue"]
+position = Vector3(1.65, 1.22, 9.3)
+rotation = Vector3(-0.045, 0.22, 0)
+fov = 37.0
+current = true

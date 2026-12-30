@@ -1,0 +1,38 @@
+[gd_scene format=3 uid="uid://drci0pvxg18a4"]
+
+[ext_resource type="Script" uid="uid://c2uj6qb8vyuxm" path="res://scripts/Stage3PlayerTest.gd" id="1"]
+[ext_resource type="Script" uid="uid://6ope8d5kdpst" path="res://scripts/CourtCamera.gd" id="2"]
+[ext_resource type="PackedScene" path="res://scenes/ball/SquashBall.tscn" id="3"]
+
+[sub_resource type="Environment" id="Env"]
+
+[node name="Stage3PlayerTest" type="Node3D" unique_id=706462705]
+script = ExtResource("1")
+
+[node name="World" type="WorldEnvironment" parent="." unique_id=1189461649]
+environment = SubResource("Env")
+
+[node name="Key" type="DirectionalLight3D" parent="." unique_id=1221437204]
+
+[node name="Spot" type="SpotLight3D" parent="." unique_id=351607178]
+
+[node name="MatchCam" type="Camera3D" parent="." unique_id=1533294745]
+transform = Transform3D(1, 0, 0, 0, 0.9611, 0.2762, 0, -0.2762, 0.9611, 0, 5, 16.05)
+current = true
+fov = 46.0
+near = 0.1
+far = 350.0
+script = ExtResource("2")
+
+[node name="CourtWrapper" type="Node3D" parent="." unique_id=688039168]
+
+[node name="SquashBall" parent="." unique_id=544905069 instance=ExtResource("3")]
+
+[node name="Overlay" type="CanvasLayer" parent="." unique_id=110489629]
+
+[node name="HUD" type="Label" parent="Overlay" unique_id=880394163]
+offset_left = 18.0
+offset_top = 14.0
+theme_override_colors/font_outline_color = Color(0.02, 0.03, 0.08, 1)
+theme_override_constants/outline_size = 6
+theme_override_font_sizes/font_size = 15

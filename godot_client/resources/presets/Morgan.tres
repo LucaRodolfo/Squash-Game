@@ -1,0 +1,14 @@
+[gd_resource type="Resource" format=3]
+
+[ext_resource type="Script" path="res://scripts/ai/TacticalCPU.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+level = 1
+rail_weight = 37.0
+cross_weight = 22.0
+drop_weight = 19.0
+lob_weight = 13.0
+boast_weight = 4.0
+kill_weight = 5.0
+hunt_winners = false

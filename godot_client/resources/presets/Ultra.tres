@@ -1,0 +1,12 @@
+[gd_resource type="Environment" format=3]
+[resource]
+background_mode = 1
+ambient_light_source = 2
+ssr_enabled = true
+glow_enabled = true
+glow_bloom = 0.0
+glow_hdr_threshold = 1.05
+glow_hdr_scale = 1.25
+glow_hdr_luminance_cap = 3.0
+glow_intensity = 0.172
+glow_blend_mode = 0

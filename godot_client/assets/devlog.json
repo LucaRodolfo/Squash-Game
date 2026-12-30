@@ -1,0 +1,246 @@
+[
+  {
+    "title": "Version 0.9.0 — The Bagels and Fries Update",
+    "date": "27 Dec 2026",
+    "changes": [
+      [
+        "Tournament",
+        "Enter a 16-player draw. Play one game per round and follow live scores as the other matches play out, even after you’re eliminated."
+      ],
+      [
+        "Meet the roster",
+        "Choose from 15 seeded opponents in Ranked or the Local Match dropdown. Each has a distinct kit and playing style. Higher seeds hit a wider mix of shots and have more stamina."
+      ],
+      [
+        "Plant your feet",
+        "Hold Shuffle while standing still for 120 ms to gain power and accuracy. Watch the SET meter for PLANTED."
+      ],
+      [
+        "Volleys and drives",
+        "Take the ball early for a stronger volley. Powerful drives keep more speed and can rebound off the back wall."
+      ],
+      [
+        "Rails and drops",
+        "Tight rails leave less room to swing. Watch for TOO CLOSE! Rushed drops are less accurate, and dives can reach farther to save a point."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.2.1 — Extra Effort & Desperation Dive",
+    "date": "19 Dec 2026",
+    "changes": [
+      [
+        "Extra Effort",
+        "Double-tap shuffle while moving to spend one bar on a burst of speed. You can still swing."
+      ],
+      [
+        "Desperation Dive",
+        "Move toward a distant ball and double-tap lunge. Two bars buy a stretching lob save, with a side landing and a push back into your stride."
+      ],
+      [
+        "Stamina",
+        "Your build holds 3 to 7 bars. They refill after a short delay. Rest on the T to recover faster."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.2.0 — Audio & Visuals Update",
+    "date": "19 Dec 2026",
+    "changes": [
+      [
+        "Local matches",
+        "Choose sides and play against a friend on the same computer with controllers or split keyboard controls. Join one side to play the AI."
+      ],
+      [
+        "Desktop recording",
+        "Press F8 during an offline match or use the pause menu to record the game view, scoreboard and game audio at 720p and up to 60 fps."
+      ],
+      [
+        "Rolling nicks",
+        "A ball that catches the wall-floor seam can roll along the floor. Look for the NICK! callout."
+      ],
+      [
+        "Desktop downloads",
+        "The desktop preview is available for Windows, Apple Silicon Macs, and Intel Macs with an updated Electron runtime."
+      ],
+      [
+        "Courts and graphics",
+        "All three courts have a new look. Adjust graphics quality in Settings, from Performance to +Ultra."
+      ],
+      [
+        "Racket",
+        "The new racket has a stylized 14×18 stringbed fitted to its frame."
+      ],
+      [
+        "Court sounds",
+        "New synthesized effects give hard hits a gunshot-like crack and soft shots a muted tap. Listen for wall impacts and more frequent shoe squeaks."
+      ],
+      [
+        "Music",
+        "House tracks play on shuffle. Set the volume with the music slider. The music quiets automatically during play and replays."
+      ],
+      [
+        "Player indicators",
+        "Smaller nameplates leave more of the court visible. Segmented stamina bars use clearer colours and highlight boosts."
+      ],
+      [
+        "Stamina",
+        "A lunge costs one full segment. A Perfect rally shot without a lunge restores a quarter segment."
+      ],
+      [
+        "Scoreboard",
+        "Score changes animate, a Serve badge marks the server and game point gets a distinct highlight."
+      ],
+      [
+        "Match point",
+        "A large pulsing gold banner replaces the scoreboard at match point."
+      ],
+      [
+        "Shot info",
+        "Turn on shot information to see the type and speed of each shot."
+      ],
+      [
+        "Contact quality",
+        "Larger comic pop-outs rate your contact as Perfect, Great, Good, Fair or Mishit."
+      ],
+      [
+        "Testing",
+        "We checked the update across all three courts, in local matches and online multiplayer."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.5",
+    "date": "19 Dec 2026",
+    "changes": [
+      [
+        "Graphics",
+        "Switch between Performance, Balanced, Cinematic and +Ultra during a match. Try desktop reflections, bloom and supersampling."
+      ],
+      [
+        "Performance",
+        "Courts load on demand. Turn on live frame and resolution stats in Settings."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.4",
+    "date": "19 Dec 2026",
+    "changes": [
+      [
+        "New arenas",
+        "Choose Pro Glass, Club Court, Rooftop Night or Open Meadow for solo and online matches."
+      ],
+      [
+        "Outdoor visibility",
+        "Follow a brighter ball and stronger trail through the glass on both outdoor courts."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.3",
+    "date": "18 Dec 2026",
+    "changes": [
+      [
+        "Browser performance",
+        "Smaller player downloads and fewer court draw calls. Menus use less GPU time and paused offline matches stop redrawing."
+      ],
+      [
+        "Adaptive resolution",
+        "The game responds sooner to slow frames and gradually sharpens the image again when performance recovers."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.2",
+    "date": "18 Dec 2026",
+    "changes": [
+      [
+        "Feedback",
+        "Report bugs, suggest features or share feedback from the main menu or pause menu. You can send a report without a name or email."
+      ],
+      [
+        "Game details",
+        "Review optional details like your controls, aiming mode and frame rate before including them in a report."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.1",
+    "date": "18 Dec 2026",
+    "changes": [
+      [
+        "Controller timing",
+        "Hold RT/R2, tilt the right stick and let it spring back to swing. Release the trigger first to cancel, or release it without tilting for a straight shot or centred serve. Shuffle with LT/L2."
+      ],
+      [
+        "Swipe boasts",
+        "Hold right click, swipe and release to boast. With the racket ready on controller, tap RB on Xbox or Square on PlayStation. Tap again to cancel the boast."
+      ],
+      [
+        "Choosing a wall",
+        "Swipe left or right for a standard boast, up to defend or down to attack. Diagonals pick both height and wall. Without sideways input, the ball banks off the nearer wall."
+      ],
+      [
+        "Shot feedback",
+        "An orange ring marks a boast. The green arrow shows your swipe, and the hint names the first wall."
+      ],
+      [
+        "Training",
+        "Three new boast drills bring the tutorial to 27 lessons. Prompts switch between mouse and keyboard, Xbox and PlayStation as you play."
+      ],
+      [
+        "Dev Log",
+        "Open this screen from the main menu to follow each update."
+      ]
+    ]
+  },
+  {
+    "title": "Version 0.1.0",
+    "date": "18 Dec 2026",
+    "changes": [
+      [
+        "Controller aiming",
+        "Hold LT/L2, flick the right stick in one of eight directions, then release the trigger to swing. Shuffle moved to RT/R2."
+      ],
+      [
+        "Guided practice",
+        "Learn movement, stamina and shot selection in 24 lessons. Finish by winning three points against the easy bot."
+      ],
+      [
+        "Shot accuracy",
+        "Rails now clear the tin more consistently near the front wall. Shuffling helps steady your shots, and lunges keep their own accuracy rules."
+      ],
+      [
+        "Ball prediction",
+        "You can hide the prediction line and keep the ball trail. In online matches, one lobby setting applies to both players."
+      ],
+      [
+        "On court",
+        "Sparks at your feet show when you nail a shuffle boost. Players also have a new white racket."
+      ]
+    ]
+  },
+  {
+    "title": "Early builds",
+    "date": "17–18 Dec 2026",
+    "changes": [
+      [
+        "First matches",
+        "Added singles matches against the AI and private rooms with four-letter codes."
+      ],
+      [
+        "Swipe aiming",
+        "Added mouse swipes for rails, lobs, drops and overhead smashes. Serves start with the precision target centred on the front wall."
+      ],
+      [
+        "Footwork",
+        "Added timed direction changes for a speed boost, updated swing animations and moved stamina bars under player names."
+      ],
+      [
+        "New look",
+        "Introduced character selection, cel shading and the 11–0 bagel title screen."
+      ]
+    ]
+  }
+]

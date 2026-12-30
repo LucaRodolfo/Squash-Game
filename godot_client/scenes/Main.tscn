@@ -1,0 +1,9 @@
+[gd_scene format=3 uid="uid://dfg6c8nngiqck"]
+
+[ext_resource type="Script" uid="uid://c88tyhfhdqow7" path="res://scripts/Main.gd" id="1"]
+
+[node name="Main" type="Node" unique_id=1285662914]
+process_mode = 3
+script = ExtResource("1")
+
+[node name="Interface" type="CanvasLayer" parent="." unique_id=67747687]

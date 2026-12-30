@@ -1,0 +1,9 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/player/SquashPlayer.gd" id="1"]
+[ext_resource type="PackedScene" path="res://scenes/characters/CharacterRig.tscn" id="2"]
+
+[node name="SquashPlayer" type="Node3D"]
+script = ExtResource("1")
+
+[node name="CharacterRig" parent="." instance=ExtResource("2")]

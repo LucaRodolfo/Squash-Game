@@ -1,0 +1,9 @@
+.godot/
+*.log
+__pycache__/
+.encoder/
+builds/
+steam_appid.txt
+override.cfg
+export_credentials.cfg
+assets/originals/

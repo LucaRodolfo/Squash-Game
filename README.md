@@ -1,5 +1,9 @@
 # Bageled
 
+**[Download Bageled 0.9.0 for Mac](https://github.com/LucaRodolfo/Squash-Game/releases/tag/v0.9.0-macos)** · [Native Godot client and build instructions](godot_client/README.md)
+
+## Browser and Electron edition
+
 A 3D single-player squash game for the desktop, played to the World Squash Singles Rules 2025
 on a court built to the WSF court specification.
 

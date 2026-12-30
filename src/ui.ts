@@ -1,6 +1,7 @@
 import { Court, COURTS, defaultCourt, isCourt, resolveCourt } from './courts';
 import { BOAST_BUTTON, PAD_NAMES, PadKind } from './gamepad';
 import { version } from '../package.json';
+import desktopHistory from '../godot_client/assets/devlog.json';
 import { DIFFICULTY, Difficulty } from './sim/ai';
 import { LUNGE_COST, PERFECT_CONTACT } from './sim/constants';
 import { Sim } from './sim/sim';
@@ -167,7 +168,9 @@ const SCREENS = ['title', 'menu', 'setup', 'howto', 'devlog', 'settings', 'pause
 type ScreenName = typeof SCREENS[number];
 
 // Newest first. Keep past version labels intact when adding a release.
+const desktopRelease = { ...desktopHistory[0], title: 'Mac & Windows · ' + desktopHistory[0].title };
 const devLog = [
+  desktopRelease,
   {
     title: 'Version 0.2.0 — Audio & Visuals Update', date: '19 Dec 2026',
     changes: [
@@ -362,6 +365,7 @@ export class UI {
     <span class="wordmark">Bageled</span>
   </h1>
   <div class="title-start">
+    <small id="desktop-version">${desktopRelease.title}</small>
     <small id="version">Version: ${version} — Audio &amp; Visuals Update</small>
     <button class="primary" data-go="menu">Press any key to start</button>
   </div>

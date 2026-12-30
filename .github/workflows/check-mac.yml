@@ -1,0 +1,67 @@
+name: Check Mac downloads
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+      arm_sha256:
+        description: Apple Silicon ZIP SHA-256
+        required: true
+        type: string
+      intel_sha256:
+        description: Intel ZIP SHA-256
+        required: true
+        type: string
+
+permissions: {}
+jobs:
+  verify:
+    name: Verify and launch ${{ matrix.chip }}
+    # Viewing draft releases requires push access. Only the download step uses the token.
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            chip: Apple-Silicon
+            arch: arm64
+          - runner: macos-15-intel
+            chip: Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Fetch release archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CHIP: ${{ matrix.chip }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9][0-9A-Za-z.-]+$ ]]
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "*-Mac-$CHIP.zip" -O game.zip
+      - name: Verify download, native architecture and code signatures
+        env:
+          ARCH: ${{ matrix.arch }}
+          CHECKSUM: ${{ matrix.arch == 'arm64' && inputs.arm_sha256 || inputs.intel_sha256 }}
+        run: |
+          [[ "$CHECKSUM" =~ ^[0-9A-Fa-f]{64}$ ]]
+          echo "$CHECKSUM  game.zip" | shasum -a 256 -c -
+          ditto -x -k game.zip .
+          test "$(uname -m)" = "$ARCH"
+          test -x Bageled.app/Contents/MacOS/Bageled
+          test -f Bageled.app/Contents/Frameworks/libsteam_api.dylib
+          for file in Bageled.app/Contents/MacOS/Bageled Bageled.app/Contents/Frameworks/*.dylib; do
+            test "$(lipo -archs "$file")" = "$ARCH"
+          done
+          codesign --verify --deep --strict --verbose=2 Bageled.app
+      - name: Run the packaged game
+        run: |
+          set -o pipefail
+          Bageled.app/Contents/MacOS/Bageled --headless --audio-driver Dummy --verbose --quit-after 600 2>&1 | tee startup.log
+          grep -F 'res://scenes/Main.tscn' startup.log
+          grep -F 'res://assets/boy.glb' startup.log
+          if grep -E 'SCRIPT ERROR|Failed to load|Error loading extension|Library not loaded|Symbol not found' startup.log; then exit 1; fi

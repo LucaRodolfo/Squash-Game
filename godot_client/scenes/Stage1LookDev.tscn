@@ -1,0 +1,24 @@
+[gd_scene format=3 uid="uid://bw7xvyasahehc"]
+
+[ext_resource type="Script" uid="uid://dqmu2lujwsrd4" path="res://scripts/LookDev.gd" id="1"]
+[ext_resource type="Script" uid="uid://6ope8d5kdpst" path="res://scripts/CourtCamera.gd" id="2"]
+
+[sub_resource type="Environment" id="Env"]
+
+[node name="Stage1LookDev" type="Node3D" unique_id=1185668702]
+script = ExtResource("1")
+
+[node name="World" type="WorldEnvironment" parent="." unique_id=970035886]
+environment = SubResource("Env")
+
+[node name="Key" type="DirectionalLight3D" parent="." unique_id=2002288208]
+
+[node name="Spot" type="SpotLight3D" parent="." unique_id=1079844343]
+
+[node name="MatchCam" type="Camera3D" parent="." unique_id=255688537]
+transform = Transform3D(1, 0, 0, 0, 0.9611, 0.2762, 0, -0.2762, 0.9611, 0, 5, 16.05)
+current = true
+fov = 46.0
+near = 0.1
+far = 350.0
+script = ExtResource("2")

@@ -1,0 +1,16 @@
+[gd_resource type="Resource" format=3]
+
+[ext_resource type="Script" path="res://scripts/ai/TacticalCPU.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+level = 2
+reactions = Vector3(0.36, 0.23, 0.13)
+errors = Vector3(0.04, 0.025, 0.012)
+rail_weight = 1.0
+cross_weight = 1.0
+drop_weight = 1.0
+lob_weight = 1.0
+boast_weight = 1.0
+kill_weight = 1.0
+hunt_winners = true

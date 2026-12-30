@@ -1,0 +1,12 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/characters/CharacterRig.gd" id="1"]
+
+[node name="CharacterRig" type="Node3D"]
+process_priority = 1
+script = ExtResource("1")
+
+[node name="ServeHand" type="BoneAttachment3D" parent="."]
+bone_name = "Bone_016"
+
+[node name="ServeBallSocket" type="Marker3D" parent="ServeHand"]
