@@ -2,6 +2,12 @@
 
 The native Godot game includes a 16-player tournament with live CPU scores, Ranked, and a Local Match opponent picker with all 15 trained players. The game runs the included models locally. Training tools and checkpoints are separate.
 
+## Play on Windows
+
+**[Download for Windows x64 (ZIP, 187 MB)](https://github.com/LucaRodolfo/Squash-Game/releases/download/v0.9.0-windows/Bageled-0.9.0-Windows-x64.zip)**
+
+Right-click the ZIP, choose **Extract All**, then open the extracted folder and double-click **Bageled.exe**. Keep the PCK and both DLLs beside the executable. Local play and tournaments work without Steam. This preview is unsigned, so Windows may show a publisher warning.
+
 ## Play on Mac
 
 Choose your chip in **Apple menu → About This Mac**.

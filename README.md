@@ -1,6 +1,6 @@
 # Bageled
 
-**[Download Bageled 0.9.0 for Mac](https://github.com/LucaRodolfo/Squash-Game/releases/tag/v0.9.0-macos)** · [Native Godot client and build instructions](godot_client/README.md)
+**Download Bageled 0.9.0** · **[Windows x64](https://github.com/LucaRodolfo/Squash-Game/releases/tag/v0.9.0-windows)** · **[Mac](https://github.com/LucaRodolfo/Squash-Game/releases/tag/v0.9.0-macos)** · [Native Godot client and build instructions](godot_client/README.md)
 
 ## Browser and Electron edition
 
